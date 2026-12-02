@@ -1,0 +1,105 @@
+[gd_scene format=3 uid="uid://ddkqbspqavnl5"]
+
+[ext_resource type="Script" uid="uid://cyt46ml1yogvc" path="res://scripts/main.gd" id="1_o5qli"]
+
+[node name="Control" type="Control" unique_id=2067109057]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("1_o5qli")
+grid_line_color = Color(1, 1, 1, 0.60784316)
+
+[node name="VBoxContainer" type="VBoxContainer" parent="." unique_id=495030321]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="TopBar" type="PanelContainer" parent="VBoxContainer" unique_id=464191799]
+layout_mode = 2
+
+[node name="HBoxContainer" type="HBoxContainer" parent="VBoxContainer/TopBar" unique_id=1312783308]
+layout_mode = 2
+
+[node name="TitleLabel" type="Label" parent="VBoxContainer/TopBar/HBoxContainer" unique_id=1696310278]
+layout_mode = 2
+text = "Godot Draw"
+
+[node name="ColorPickerButton" type="ColorPickerButton" parent="VBoxContainer/TopBar/HBoxContainer" unique_id=1342252205]
+custom_minimum_size = Vector2(64, 32)
+layout_mode = 2
+
+[node name="ClearButton" type="Button" parent="VBoxContainer/TopBar/HBoxContainer" unique_id=602143465]
+layout_mode = 2
+text = "Clear"
+
+[node name="ExportPngButton" type="Button" parent="VBoxContainer/TopBar/HBoxContainer" unique_id=669613940]
+layout_mode = 2
+text = "Export Png"
+
+[node name="GridToggleButton" type="CheckButton" parent="VBoxContainer/TopBar/HBoxContainer" unique_id=1770772378]
+layout_mode = 2
+text = "Grid"
+
+[node name="UndoButton" type="Button" parent="VBoxContainer/TopBar/HBoxContainer" unique_id=700185853]
+layout_mode = 2
+text = "Undo"
+
+[node name="RedoButton" type="Button" parent="VBoxContainer/TopBar/HBoxContainer" unique_id=555354084]
+layout_mode = 2
+text = "Redo"
+
+[node name="Workspace" type="CenterContainer" parent="VBoxContainer" unique_id=1280438066]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="CanvasStack" type="Control" parent="VBoxContainer/Workspace" unique_id=1896802965]
+custom_minimum_size = Vector2(512, 512)
+layout_mode = 2
+
+[node name="BlankWhite" type="ColorRect" parent="VBoxContainer/Workspace/CanvasStack" unique_id=970860613]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="Checkerboard" type="TextureRect" parent="VBoxContainer/Workspace/CanvasStack" unique_id=808136196]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+stretch_mode = 1
+
+[node name="PixelCanvas" type="TextureRect" parent="VBoxContainer/Workspace/CanvasStack" unique_id=847665324]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="GridOverlay" type="Control" parent="VBoxContainer/Workspace/CanvasStack" unique_id=353196123]
+layout_mode = 1
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+
+[node name="PanelContainer" type="PanelContainer" parent="VBoxContainer" unique_id=259140695]
+layout_mode = 2
+
+[node name="SavePngDialog" type="FileDialog" parent="." unique_id=1853900023]
+access = 2
+filters = PackedStringArray(".png")
+use_native_dialog = true
