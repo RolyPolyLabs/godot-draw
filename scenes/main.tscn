@@ -1,6 +1,40 @@
 [gd_scene format=3 uid="uid://ddkqbspqavnl5"]
 
 [ext_resource type="Script" uid="uid://cyt46ml1yogvc" path="res://scripts/main.gd" id="1_o5qli"]
+[ext_resource type="Texture2D" uid="uid://dp8nhhmnsdrix" path="res://Tool Spritesheet.png" id="2_0wfyh"]
+[ext_resource type="Script" uid="uid://bxiacwkkuldp4" path="res://scripts/PixelSizeReader.gd" id="2_sugp2"]
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_tbgi4"]
+atlas = ExtResource("2_0wfyh")
+region = Rect2(384, 0, 32, 32)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_tefeu"]
+atlas = ExtResource("2_0wfyh")
+region = Rect2(416, 0, 32, 32)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_sugp2"]
+atlas = ExtResource("2_0wfyh")
+region = Rect2(0, 0, 32, 32)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_0wfyh"]
+atlas = ExtResource("2_0wfyh")
+region = Rect2(32, 0, 32, 32)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_jyhfs"]
+atlas = ExtResource("2_0wfyh")
+region = Rect2(96, 0, 32, 32)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_o6xl0"]
+atlas = ExtResource("2_0wfyh")
+region = Rect2(64, 0, 32, 32)
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_sugp2"]
+bg_color = Color(0, 0, 0, 0.49019608)
+border_width_left = 5
+border_width_top = 5
+border_width_right = 5
+border_width_bottom = 5
+border_color = Color(0, 0, 0, 1)
 
 [node name="Control" type="Control" unique_id=2067109057]
 layout_mode = 3
@@ -10,7 +44,8 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 script = ExtResource("1_o5qli")
-grid_line_color = Color(1, 1, 1, 0.60784316)
+grid_line_color = Color(1, 1, 1, 1)
+checkerboard_scale = 4
 
 [node name="VBoxContainer" type="VBoxContainer" parent="." unique_id=495030321]
 layout_mode = 1
@@ -28,7 +63,7 @@ layout_mode = 2
 
 [node name="TitleLabel" type="Label" parent="VBoxContainer/TopBar/HBoxContainer" unique_id=1696310278]
 layout_mode = 2
-text = "Godot Draw"
+text = "  Godot Draw  "
 
 [node name="ColorPickerButton" type="ColorPickerButton" parent="VBoxContainer/TopBar/HBoxContainer" unique_id=1342252205]
 custom_minimum_size = Vector2(64, 32)
@@ -49,20 +84,100 @@ text = "Grid"
 [node name="UndoButton" type="Button" parent="VBoxContainer/TopBar/HBoxContainer" unique_id=700185853]
 layout_mode = 2
 text = "Undo"
+icon = SubResource("AtlasTexture_tbgi4")
 
 [node name="RedoButton" type="Button" parent="VBoxContainer/TopBar/HBoxContainer" unique_id=555354084]
 layout_mode = 2
+toggle_mode = true
 text = "Redo"
+icon = SubResource("AtlasTexture_tefeu")
 
-[node name="Workspace" type="CenterContainer" parent="VBoxContainer" unique_id=1280438066]
+[node name="ShortcutsButton" type="Button" parent="VBoxContainer/TopBar/HBoxContainer" unique_id=1302601817]
+layout_mode = 2
+text = "⚙️"
+
+[node name="Second Bar" type="PanelContainer" parent="VBoxContainer" unique_id=562588709]
+layout_mode = 2
+
+[node name="HBoxContainer" type="HBoxContainer" parent="VBoxContainer/Second Bar" unique_id=1739257475]
+layout_mode = 2
+
+[node name="LineSizeLabel" type="Label" parent="VBoxContainer/Second Bar/HBoxContainer" unique_id=1840511512]
+layout_mode = 2
+text = "Width"
+
+[node name="HSlider" type="HSlider" parent="VBoxContainer/Second Bar/HBoxContainer" unique_id=83345312]
+custom_minimum_size = Vector2(50, 0)
+layout_mode = 2
+size_flags_vertical = 4
+min_value = 1.0
+max_value = 20.0
+value = 1.0
+
+[node name="LineSizeLabel2" type="Label" parent="VBoxContainer/Second Bar/HBoxContainer" unique_id=1514886760]
+layout_mode = 2
+text = "Pixels"
+script = ExtResource("2_sugp2")
+
+[node name="Workspace" type="MarginContainer" parent="VBoxContainer" unique_id=1058111696]
 layout_mode = 2
 size_flags_vertical = 3
 
-[node name="CanvasStack" type="Control" parent="VBoxContainer/Workspace" unique_id=1896802965]
+[node name="HBoxContainer" type="HBoxContainer" parent="VBoxContainer/Workspace" unique_id=1368571923]
+layout_mode = 2
+
+[node name="PanelContainer" type="PanelContainer" parent="VBoxContainer/Workspace/HBoxContainer" unique_id=1624374746]
+custom_minimum_size = Vector2(140, 0)
+layout_mode = 2
+
+[node name="VBoxContainer" type="VBoxContainer" parent="VBoxContainer/Workspace/HBoxContainer/PanelContainer" unique_id=2016178548]
+layout_mode = 2
+
+[node name="GridContainer" type="GridContainer" parent="VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer" unique_id=891950604]
+layout_mode = 2
+size_flags_horizontal = 4
+columns = 2
+
+[node name="DrawButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/GridContainer" unique_id=730951]
+custom_minimum_size = Vector2(70, 70)
+layout_mode = 2
+size_flags_horizontal = 0
+toggle_mode = true
+icon = SubResource("AtlasTexture_sugp2")
+expand_icon = true
+
+[node name="EraserButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/GridContainer" unique_id=412587651]
+custom_minimum_size = Vector2(70, 70)
+layout_mode = 2
+size_flags_horizontal = 0
+toggle_mode = true
+icon = SubResource("AtlasTexture_0wfyh")
+expand_icon = true
+
+[node name="EyedropperButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/GridContainer" unique_id=896784524]
+custom_minimum_size = Vector2(70, 70)
+layout_mode = 2
+size_flags_horizontal = 0
+icon = SubResource("AtlasTexture_jyhfs")
+expand_icon = true
+
+[node name="LineButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/GridContainer" unique_id=1745031531]
+custom_minimum_size = Vector2(70, 70)
+layout_mode = 2
+size_flags_horizontal = 0
+icon = SubResource("AtlasTexture_o6xl0")
+expand_icon = true
+
+[node name="CenterContainer" type="CenterContainer" parent="VBoxContainer/Workspace/HBoxContainer" unique_id=1562676659]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="CanvasStack" type="Control" parent="VBoxContainer/Workspace/HBoxContainer/CenterContainer" unique_id=1896802965]
 custom_minimum_size = Vector2(512, 512)
 layout_mode = 2
 
-[node name="BlankWhite" type="ColorRect" parent="VBoxContainer/Workspace/CanvasStack" unique_id=970860613]
+[node name="BlankWhite" type="ColorRect" parent="VBoxContainer/Workspace/HBoxContainer/CenterContainer/CanvasStack" unique_id=970860613]
+visible = false
 layout_mode = 1
 anchors_preset = 15
 anchor_right = 1.0
@@ -70,7 +185,7 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 
-[node name="Checkerboard" type="TextureRect" parent="VBoxContainer/Workspace/CanvasStack" unique_id=808136196]
+[node name="Checkerboard" type="TextureRect" parent="VBoxContainer/Workspace/HBoxContainer/CenterContainer/CanvasStack" unique_id=808136196]
 layout_mode = 1
 anchors_preset = 15
 anchor_right = 1.0
@@ -79,7 +194,7 @@ grow_horizontal = 2
 grow_vertical = 2
 stretch_mode = 1
 
-[node name="PixelCanvas" type="TextureRect" parent="VBoxContainer/Workspace/CanvasStack" unique_id=847665324]
+[node name="PixelCanvas" type="TextureRect" parent="VBoxContainer/Workspace/HBoxContainer/CenterContainer/CanvasStack" unique_id=847665324]
 layout_mode = 1
 anchors_preset = 15
 anchor_right = 1.0
@@ -87,7 +202,7 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 
-[node name="GridOverlay" type="Control" parent="VBoxContainer/Workspace/CanvasStack" unique_id=353196123]
+[node name="GridOverlay" type="Control" parent="VBoxContainer/Workspace/HBoxContainer/CenterContainer/CanvasStack" unique_id=353196123]
 layout_mode = 1
 anchors_preset = 15
 anchor_right = 1.0
@@ -96,10 +211,18 @@ grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
 
-[node name="PanelContainer" type="PanelContainer" parent="VBoxContainer" unique_id=259140695]
-layout_mode = 2
-
 [node name="SavePngDialog" type="FileDialog" parent="." unique_id=1853900023]
 access = 2
 filters = PackedStringArray(".png")
 use_native_dialog = true
+
+[node name="ShortcutsMenu" type="CanvasLayer" parent="." unique_id=594149773]
+visible = false
+
+[node name="Panel" type="Panel" parent="ShortcutsMenu" unique_id=1781575117]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_sugp2")
