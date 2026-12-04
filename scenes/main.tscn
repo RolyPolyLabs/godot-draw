@@ -3,6 +3,8 @@
 [ext_resource type="Script" uid="uid://cyt46ml1yogvc" path="res://scripts/main.gd" id="1_o5qli"]
 [ext_resource type="Texture2D" uid="uid://dp8nhhmnsdrix" path="res://Tool Spritesheet.png" id="2_0wfyh"]
 [ext_resource type="Script" uid="uid://bxiacwkkuldp4" path="res://scripts/PixelSizeReader.gd" id="2_sugp2"]
+[ext_resource type="Texture2D" uid="uid://qd470hd8t138" path="res://ViewTypesV2.png" id="4_jyhfs"]
+[ext_resource type="Texture2D" uid="uid://c3xgxbd25bphb" path="res://Paint Bucket.png" id="5_tbgi4"]
 
 [sub_resource type="AtlasTexture" id="AtlasTexture_tbgi4"]
 atlas = ExtResource("2_0wfyh")
@@ -11,6 +13,45 @@ region = Rect2(384, 0, 32, 32)
 [sub_resource type="AtlasTexture" id="AtlasTexture_tefeu"]
 atlas = ExtResource("2_0wfyh")
 region = Rect2(416, 0, 32, 32)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_85g3d"]
+atlas = ExtResource("4_jyhfs")
+region = Rect2(0, 0, 32, 32)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_choun"]
+atlas = ExtResource("4_jyhfs")
+region = Rect2(32, 0, 32, 32)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_ya4ey"]
+atlas = ExtResource("4_jyhfs")
+region = Rect2(32, 64, 32, 32)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_eb6dy"]
+atlas = ExtResource("4_jyhfs")
+region = Rect2(64, 0, 32, 32)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_trceg"]
+atlas = ExtResource("4_jyhfs")
+region = Rect2(0, 64, 32, 32)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_a8y0u"]
+atlas = ExtResource("4_jyhfs")
+region = Rect2(0, 32, 32, 32)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_jkv2x"]
+atlas = ExtResource("4_jyhfs")
+region = Rect2(64, 64, 32, 32)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_jbj1t"]
+atlas = ExtResource("4_jyhfs")
+region = Rect2(32, 32, 32, 32)
+
+[sub_resource type="CompressedTexture2D" id="CompressedTexture2D_jyhfs"]
+load_path = "res://.godot/imported/ViewTypesV2.png-8a181d0b00d825f8bbe23d9915f0766d.ctex"
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_muem4"]
+atlas = SubResource("CompressedTexture2D_jyhfs")
+region = Rect2(64, 32, 32, 32)
 
 [sub_resource type="AtlasTexture" id="AtlasTexture_sugp2"]
 atlas = ExtResource("2_0wfyh")
@@ -27,6 +68,10 @@ region = Rect2(96, 0, 32, 32)
 [sub_resource type="AtlasTexture" id="AtlasTexture_o6xl0"]
 atlas = ExtResource("2_0wfyh")
 region = Rect2(64, 0, 32, 32)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_tipki"]
+atlas = ExtResource("2_0wfyh")
+region = Rect2(448, 0, 32, 32)
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_sugp2"]
 bg_color = Color(0, 0, 0, 0.49019608)
@@ -45,7 +90,6 @@ grow_horizontal = 2
 grow_vertical = 2
 script = ExtResource("1_o5qli")
 grid_line_color = Color(1, 1, 1, 1)
-checkerboard_scale = 4
 
 [node name="VBoxContainer" type="VBoxContainer" parent="." unique_id=495030321]
 layout_mode = 1
@@ -119,6 +163,56 @@ layout_mode = 2
 text = "Pixels"
 script = ExtResource("2_sugp2")
 
+[node name="ResizeText" type="Label" parent="VBoxContainer/Second Bar/HBoxContainer" unique_id=335658566]
+layout_mode = 2
+text = " Resize to "
+
+[node name="XResizeValue" type="LineEdit" parent="VBoxContainer/Second Bar/HBoxContainer" unique_id=1425400582]
+layout_mode = 2
+placeholder_text = "8"
+alignment = 1
+
+[node name="ResizeText2" type="Label" parent="VBoxContainer/Second Bar/HBoxContainer" unique_id=1732881626]
+layout_mode = 2
+text = " By "
+
+[node name="YResizeValue" type="LineEdit" parent="VBoxContainer/Second Bar/HBoxContainer" unique_id=559203630]
+layout_mode = 2
+placeholder_text = "8"
+alignment = 1
+
+[node name="ResizeOptionButton" type="OptionButton" parent="VBoxContainer/Second Bar/HBoxContainer" unique_id=1389595025]
+layout_mode = 2
+selected = 0
+item_count = 9
+popup/item_0/text = "Center"
+popup/item_0/icon = SubResource("AtlasTexture_85g3d")
+popup/item_0/id = 0
+popup/item_1/text = "Top Left"
+popup/item_1/icon = SubResource("AtlasTexture_choun")
+popup/item_1/id = 1
+popup/item_2/text = "Top"
+popup/item_2/icon = SubResource("AtlasTexture_ya4ey")
+popup/item_2/id = 2
+popup/item_3/text = "Top Right"
+popup/item_3/icon = SubResource("AtlasTexture_eb6dy")
+popup/item_3/id = 3
+popup/item_4/text = "Right"
+popup/item_4/icon = SubResource("AtlasTexture_trceg")
+popup/item_4/id = 4
+popup/item_5/text = "Bottom Right"
+popup/item_5/icon = SubResource("AtlasTexture_a8y0u")
+popup/item_5/id = 5
+popup/item_6/text = "Bottom"
+popup/item_6/icon = SubResource("AtlasTexture_jkv2x")
+popup/item_6/id = 6
+popup/item_7/text = "Bottom Left"
+popup/item_7/icon = SubResource("AtlasTexture_jbj1t")
+popup/item_7/id = 7
+popup/item_8/text = "Left"
+popup/item_8/icon = SubResource("AtlasTexture_muem4")
+popup/item_8/id = 8
+
 [node name="Workspace" type="MarginContainer" parent="VBoxContainer" unique_id=1058111696]
 layout_mode = 2
 size_flags_vertical = 3
@@ -161,11 +255,25 @@ size_flags_horizontal = 0
 icon = SubResource("AtlasTexture_jyhfs")
 expand_icon = true
 
+[node name="PaintTool" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/GridContainer" unique_id=762819460]
+custom_minimum_size = Vector2(70, 70)
+layout_mode = 2
+size_flags_horizontal = 0
+icon = ExtResource("5_tbgi4")
+expand_icon = true
+
 [node name="LineButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/GridContainer" unique_id=1745031531]
 custom_minimum_size = Vector2(70, 70)
 layout_mode = 2
 size_flags_horizontal = 0
 icon = SubResource("AtlasTexture_o6xl0")
+expand_icon = true
+
+[node name="ResizeButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/GridContainer" unique_id=175541862]
+custom_minimum_size = Vector2(70, 70)
+layout_mode = 2
+size_flags_horizontal = 0
+icon = SubResource("AtlasTexture_tipki")
 expand_icon = true
 
 [node name="CenterContainer" type="CenterContainer" parent="VBoxContainer/Workspace/HBoxContainer" unique_id=1562676659]
@@ -226,3 +334,5 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 theme_override_styles/panel = SubResource("StyleBoxFlat_sugp2")
+
+[node name="ConfirmationDialog" type="ConfirmationDialog" parent="." unique_id=165062745]
