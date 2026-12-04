@@ -81,7 +81,7 @@ border_width_right = 5
 border_width_bottom = 5
 border_color = Color(0, 0, 0, 1)
 
-[node name="Control" type="Control" unique_id=2067109057]
+[node name="Control" type="Control" unique_id=2067109057 node_paths=PackedStringArray("layers_menu_container", "layers_list_container", "add_layer_button", "remove_layer_button")]
 layout_mode = 3
 anchors_preset = 15
 anchor_right = 1.0
@@ -90,6 +90,10 @@ grow_horizontal = 2
 grow_vertical = 2
 script = ExtResource("1_o5qli")
 grid_line_color = Color(1, 1, 1, 1)
+layers_menu_container = NodePath("VBoxContainer/Workspace/HBoxContainer/LayersMenu")
+layers_list_container = NodePath("VBoxContainer/Workspace/HBoxContainer/LayersMenu/LayersVBox/LayersScroll/LayersList")
+add_layer_button = NodePath("VBoxContainer/Workspace/HBoxContainer/LayersMenu/LayersVBox/AddLayerButton")
+remove_layer_button = NodePath("VBoxContainer/Workspace/HBoxContainer/LayersMenu/LayersVBox/RemoveLayerButton")
 
 [node name="VBoxContainer" type="VBoxContainer" parent="." unique_id=495030321]
 layout_mode = 1
@@ -139,6 +143,10 @@ icon = SubResource("AtlasTexture_tefeu")
 [node name="ShortcutsButton" type="Button" parent="VBoxContainer/TopBar/HBoxContainer" unique_id=1302601817]
 layout_mode = 2
 text = "⚙️"
+
+[node name="ExportLayer" type="Button" parent="VBoxContainer/TopBar/HBoxContainer" unique_id=250505534]
+layout_mode = 2
+text = "Export Layer"
 
 [node name="Second Bar" type="PanelContainer" parent="VBoxContainer" unique_id=562588709]
 layout_mode = 2
@@ -318,6 +326,28 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
+
+[node name="LayersMenu" type="PanelContainer" parent="VBoxContainer/Workspace/HBoxContainer" unique_id=1709013123]
+custom_minimum_size = Vector2(160, 0)
+layout_mode = 2
+
+[node name="LayersVBox" type="VBoxContainer" parent="VBoxContainer/Workspace/HBoxContainer/LayersMenu" unique_id=491881351]
+layout_mode = 2
+
+[node name="AddLayerButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LayersMenu/LayersVBox" unique_id=351166049]
+layout_mode = 2
+text = "+ Add Layer"
+
+[node name="RemoveLayerButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LayersMenu/LayersVBox" unique_id=1163999508]
+layout_mode = 2
+text = "- Remove Layer"
+
+[node name="LayersScroll" type="ScrollContainer" parent="VBoxContainer/Workspace/HBoxContainer/LayersMenu/LayersVBox" unique_id=1925828451]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="LayersList" type="VBoxContainer" parent="VBoxContainer/Workspace/HBoxContainer/LayersMenu/LayersVBox/LayersScroll" unique_id=1081265936]
+layout_mode = 2
 
 [node name="SavePngDialog" type="FileDialog" parent="." unique_id=1853900023]
 access = 2
