@@ -7,6 +7,7 @@
 [ext_resource type="Texture2D" uid="uid://qd470hd8t138" path="res://ViewTypesV2.png" id="4_jyhfs"]
 [ext_resource type="Texture2D" uid="uid://brvsf1p3d7m7l" path="res://Center.png" id="4_o6xl0"]
 [ext_resource type="Texture2D" uid="uid://c3xgxbd25bphb" path="res://Paint Bucket.png" id="5_tbgi4"]
+[ext_resource type="Texture2D" uid="uid://dlefxslx5y1d6" path="res://Tools2.png" id="8_tipki"]
 
 [sub_resource type="AtlasTexture" id="AtlasTexture_tbgi4"]
 atlas = ExtResource("2_0wfyh")
@@ -67,6 +68,37 @@ load_path = "res://.godot/imported/ViewTypesV2.png-8a181d0b00d825f8bbe23d9915f07
 atlas = SubResource("CompressedTexture2D_jyhfs")
 region = Rect2(64, 32, 32, 32)
 
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_eb6dy"]
+border_width_left = 1
+border_width_top = 1
+border_width_right = 1
+border_width_bottom = 1
+border_color = Color(0, 0, 0, 1)
+corner_radius_top_left = 5
+corner_radius_top_right = 5
+corner_radius_bottom_right = 5
+corner_radius_bottom_left = 5
+expand_margin_top = 1.0
+expand_margin_bottom = 1.0
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_85g3d"]
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_2f3dj"]
+atlas = ExtResource("2_0wfyh")
+region = Rect2(240, 16, 16, 16)
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_choun"]
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_vxglm"]
+atlas = ExtResource("2_0wfyh")
+region = Rect2(224, 0, 16, 16)
+
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_ya4ey"]
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_yq6so"]
+atlas = ExtResource("2_0wfyh")
+region = Rect2(224, 16, 16, 16)
+
 [sub_resource type="AtlasTexture" id="AtlasTexture_sugp2"]
 atlas = ExtResource("2_0wfyh")
 region = Rect2(0, 0, 32, 32)
@@ -94,6 +126,22 @@ region = Rect2(128, 0, 32, 32)
 [sub_resource type="AtlasTexture" id="AtlasTexture_0ld40"]
 atlas = ExtResource("2_0wfyh")
 region = Rect2(160, 0, 32, 32)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_2wyq8"]
+atlas = ExtResource("8_tipki")
+region = Rect2(32, 32, 32, 32)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_pm3ni"]
+atlas = ExtResource("8_tipki")
+region = Rect2(32, 32, 32, 33)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_y6deb"]
+atlas = ExtResource("8_tipki")
+region = Rect2(64, 32, 32, 32)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_og1vs"]
+atlas = ExtResource("8_tipki")
+region = Rect2(0, 64, 32, 32)
 
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_sugp2"]
 bg_color = Color(0, 0, 0, 0.49019608)
@@ -189,7 +237,14 @@ icon = SubResource("AtlasTexture_yc10j")
 layout_mode = 2
 icon = ExtResource("4_o6xl0")
 
-[node name="Second Bar" type="PanelContainer" parent="VBoxContainer" unique_id=562588709]
+[node name="SecondBarFoldButton" type="Button" parent="VBoxContainer/TopBar/HBoxContainer" unique_id=1204495475]
+layout_mode = 2
+
+[node name="ExportGifButton" type="Button" parent="VBoxContainer/TopBar/HBoxContainer" unique_id=1088617576]
+layout_mode = 2
+text = "Export Gif"
+
+[node name="Second Bar" type="PanelContainer" parent="VBoxContainer" unique_id=1046520683]
 layout_mode = 2
 
 [node name="HBoxContainer" type="HBoxContainer" parent="VBoxContainer/Second Bar" unique_id=1739257475]
@@ -232,6 +287,8 @@ alignment = 1
 
 [node name="ResizeOptionButton" type="OptionButton" parent="VBoxContainer/Second Bar/HBoxContainer" unique_id=1389595025]
 layout_mode = 2
+theme_override_font_sizes/font_size = 16
+expand_icon = true
 selected = 0
 item_count = 9
 popup/item_0/text = "Center"
@@ -269,19 +326,164 @@ size_flags_vertical = 3
 [node name="HBoxContainer" type="HBoxContainer" parent="VBoxContainer/Workspace" unique_id=1368571923]
 layout_mode = 2
 
-[node name="PanelContainer" type="PanelContainer" parent="VBoxContainer/Workspace/HBoxContainer" unique_id=1624374746]
-custom_minimum_size = Vector2(140, 0)
+[node name="LeftSide" type="PanelContainer" parent="VBoxContainer/Workspace/HBoxContainer" unique_id=1624374746]
 layout_mode = 2
 
-[node name="VBoxContainer" type="VBoxContainer" parent="VBoxContainer/Workspace/HBoxContainer/PanelContainer" unique_id=2016178548]
+[node name="HBoxContainer" type="HBoxContainer" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide" unique_id=1825622702]
 layout_mode = 2
 
-[node name="GridContainer" type="GridContainer" parent="VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer" unique_id=891950604]
+[node name="Frames" type="VBoxContainer" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer" unique_id=1032652513]
+layout_mode = 2
+
+[node name="FramesFoldButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames" unique_id=1609957172]
+layout_mode = 2
+toggle_mode = true
+button_pressed = true
+
+[node name="FoldLabel" type="Label" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames" unique_id=215788653]
+layout_mode = 2
+text = "Frames"
+horizontal_alignment = 1
+
+[node name="FrameLabel" type="Label" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames" unique_id=1403890223]
+layout_mode = 2
+horizontal_alignment = 1
+
+[node name="PanelContainer" type="PanelContainer" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames" unique_id=1405621333]
+custom_minimum_size = Vector2(60, 22)
+layout_mode = 2
+theme_override_styles/panel = SubResource("StyleBoxFlat_eb6dy")
+
+[node name="HBoxContainer" type="HBoxContainer" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames/PanelContainer" unique_id=1034156167]
+layout_mode = 2
+size_flags_horizontal = 4
+
+[node name="SkipToStartButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames/PanelContainer/HBoxContainer" unique_id=1644146256]
+custom_minimum_size = Vector2(45, 45)
+layout_mode = 2
+size_flags_horizontal = 4
+size_flags_vertical = 4
+theme_override_styles/normal = SubResource("StyleBoxFlat_85g3d")
+theme_override_styles/pressed = SubResource("StyleBoxFlat_85g3d")
+theme_override_styles/hover = SubResource("StyleBoxFlat_85g3d")
+theme_override_styles/disabled = SubResource("StyleBoxFlat_85g3d")
+theme_override_styles/focus = SubResource("StyleBoxFlat_85g3d")
+icon = SubResource("AtlasTexture_2f3dj")
+expand_icon = true
+
+[node name="PlayButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames/PanelContainer/HBoxContainer" unique_id=956459269]
+custom_minimum_size = Vector2(45, 45)
+layout_mode = 2
+size_flags_horizontal = 4
+size_flags_vertical = 4
+theme_override_styles/normal = SubResource("StyleBoxFlat_choun")
+theme_override_styles/pressed = SubResource("StyleBoxFlat_choun")
+theme_override_styles/hover = SubResource("StyleBoxFlat_choun")
+theme_override_styles/disabled = SubResource("StyleBoxFlat_choun")
+theme_override_styles/focus = SubResource("StyleBoxFlat_choun")
+icon = SubResource("AtlasTexture_vxglm")
+expand_icon = true
+
+[node name="SkipToEndButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames/PanelContainer/HBoxContainer" unique_id=1800874034]
+custom_minimum_size = Vector2(45, 45)
+layout_mode = 2
+size_flags_horizontal = 4
+size_flags_vertical = 4
+theme_override_styles/normal = SubResource("StyleBoxFlat_ya4ey")
+theme_override_styles/pressed = SubResource("StyleBoxFlat_ya4ey")
+theme_override_styles/hover = SubResource("StyleBoxFlat_ya4ey")
+theme_override_styles/disabled = SubResource("StyleBoxFlat_ya4ey")
+theme_override_styles/focus = SubResource("StyleBoxFlat_ya4ey")
+icon = SubResource("AtlasTexture_yq6so")
+expand_icon = true
+
+[node name="HBoxContainer3" type="HBoxContainer" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames" unique_id=1754562974]
+layout_mode = 2
+size_flags_horizontal = 4
+
+[node name="PrevFrameButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames/HBoxContainer3" unique_id=1744087853]
+layout_mode = 2
+text = "Prevous Frame"
+
+[node name="NextFrameButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames/HBoxContainer3" unique_id=2012677888]
+layout_mode = 2
+text = "Next Frame"
+
+[node name="HBoxContainer" type="HBoxContainer" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames" unique_id=1638103478]
+layout_mode = 2
+size_flags_horizontal = 4
+
+[node name="LoopCheckBox" type="CheckBox" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames/HBoxContainer" unique_id=405426391]
+layout_mode = 2
+button_pressed = true
+text = "Loop"
+
+[node name="FPSSpinBox" type="SpinBox" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames/HBoxContainer" unique_id=1744443754]
+layout_mode = 2
+value = 8.0
+prefix = "FPS:"
+
+[node name="OnionSkinButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames/HBoxContainer" unique_id=701693646]
+layout_mode = 2
+text = "OSkin"
+
+[node name="HBoxContainer2" type="HBoxContainer" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames" unique_id=1205117350]
+layout_mode = 2
+
+[node name="AddFrameButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames/HBoxContainer2" unique_id=1896767793]
+custom_minimum_size = Vector2(50, 30)
+layout_mode = 2
+theme_override_font_sizes/font_size = 32
+text = "+"
+
+[node name="RemoveFrameButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames/HBoxContainer2" unique_id=684477941]
+custom_minimum_size = Vector2(50, 30)
+layout_mode = 2
+theme_override_font_sizes/font_size = 32
+text = "-"
+
+[node name="DuplicateFrameButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames/HBoxContainer2" unique_id=274036016]
+custom_minimum_size = Vector2(50, 30)
+layout_mode = 2
+theme_override_font_sizes/font_size = 32
+text = "⎘"
+
+[node name="MoveFrameDownButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames/HBoxContainer2" unique_id=310423502]
+custom_minimum_size = Vector2(50, 30)
+layout_mode = 2
+theme_override_font_sizes/font_size = 32
+text = "⤓"
+
+[node name="MoveFrameUpButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames/HBoxContainer2" unique_id=1710061191]
+custom_minimum_size = Vector2(50, 30)
+layout_mode = 2
+theme_override_font_sizes/font_size = 32
+text = "⤒"
+
+[node name="FramesScroll" type="ScrollContainer" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames" unique_id=359817224]
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="FramesList" type="VBoxContainer" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Frames/FramesScroll" unique_id=785289779]
+layout_mode = 2
+
+[node name="Tools" type="VBoxContainer" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer" unique_id=2016178548]
+layout_mode = 2
+
+[node name="ToolsFoldButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Tools" unique_id=500617532]
+layout_mode = 2
+
+[node name="FoldLabel" type="Label" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Tools" unique_id=597311115]
+layout_mode = 2
+text = "Tools"
+horizontal_alignment = 1
+
+[node name="GridContainer" type="GridContainer" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Tools" unique_id=891950604]
 layout_mode = 2
 size_flags_horizontal = 4
 columns = 2
 
-[node name="DrawButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/GridContainer" unique_id=730951]
+[node name="DrawButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Tools/GridContainer" unique_id=730951]
 custom_minimum_size = Vector2(70, 70)
 layout_mode = 2
 size_flags_horizontal = 0
@@ -289,7 +491,7 @@ toggle_mode = true
 icon = SubResource("AtlasTexture_sugp2")
 expand_icon = true
 
-[node name="EraserButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/GridContainer" unique_id=412587651]
+[node name="EraserButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Tools/GridContainer" unique_id=412587651]
 custom_minimum_size = Vector2(70, 70)
 layout_mode = 2
 size_flags_horizontal = 0
@@ -297,54 +499,65 @@ toggle_mode = true
 icon = SubResource("AtlasTexture_0wfyh")
 expand_icon = true
 
-[node name="EyedropperButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/GridContainer" unique_id=896784524]
+[node name="EyedropperButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Tools/GridContainer" unique_id=896784524]
 custom_minimum_size = Vector2(70, 70)
 layout_mode = 2
 size_flags_horizontal = 0
 icon = SubResource("AtlasTexture_jyhfs")
 expand_icon = true
 
-[node name="PaintTool" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/GridContainer" unique_id=762819460]
+[node name="PaintTool" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Tools/GridContainer" unique_id=762819460]
 custom_minimum_size = Vector2(70, 70)
 layout_mode = 2
 size_flags_horizontal = 0
 icon = ExtResource("5_tbgi4")
 expand_icon = true
 
-[node name="LineButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/GridContainer" unique_id=1745031531]
+[node name="LineButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Tools/GridContainer" unique_id=1745031531]
 custom_minimum_size = Vector2(70, 70)
 layout_mode = 2
 size_flags_horizontal = 0
 icon = SubResource("AtlasTexture_o6xl0")
 expand_icon = true
 
-[node name="ResizeButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/GridContainer" unique_id=175541862]
+[node name="ResizeButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Tools/GridContainer" unique_id=175541862]
 custom_minimum_size = Vector2(70, 70)
 layout_mode = 2
 size_flags_horizontal = 0
 icon = SubResource("AtlasTexture_tipki")
 expand_icon = true
 
-[node name="RectButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/GridContainer" unique_id=180387618]
+[node name="RectButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Tools/GridContainer" unique_id=180387618]
 custom_minimum_size = Vector2(70, 70)
 layout_mode = 2
 size_flags_horizontal = 0
 icon = SubResource("AtlasTexture_dp3eg")
 expand_icon = true
 
-[node name="CircleButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/GridContainer" unique_id=1831314581]
+[node name="CircleButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Tools/GridContainer" unique_id=1831314581]
 custom_minimum_size = Vector2(70, 70)
 layout_mode = 2
 size_flags_horizontal = 0
 icon = SubResource("AtlasTexture_0ld40")
 expand_icon = true
 
-[node name="DragButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/GridContainer" unique_id=1901875823]
+[node name="DragButton" type="MenuButton" parent="VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Tools/GridContainer" unique_id=949394389]
 custom_minimum_size = Vector2(70, 70)
 layout_mode = 2
 size_flags_horizontal = 0
-icon = SubResource("AtlasTexture_0ld40")
+icon = SubResource("AtlasTexture_2wyq8")
+icon_alignment = 1
 expand_icon = true
+item_count = 3
+popup/item_0/text = "rect"
+popup/item_0/icon = SubResource("AtlasTexture_pm3ni")
+popup/item_0/id = 0
+popup/item_1/text = "lasso"
+popup/item_1/icon = SubResource("AtlasTexture_y6deb")
+popup/item_1/id = 1
+popup/item_2/text = "magic"
+popup/item_2/icon = SubResource("AtlasTexture_og1vs")
+popup/item_2/id = 2
 
 [node name="CenterContainer" type="CenterContainer" parent="VBoxContainer/Workspace/HBoxContainer" unique_id=1562676659]
 layout_mode = 2
@@ -390,11 +603,18 @@ grow_vertical = 2
 mouse_filter = 2
 
 [node name="LayersMenu" type="PanelContainer" parent="VBoxContainer/Workspace/HBoxContainer" unique_id=1709013123]
-custom_minimum_size = Vector2(160, 0)
 layout_mode = 2
 
 [node name="LayersVBox" type="VBoxContainer" parent="VBoxContainer/Workspace/HBoxContainer/LayersMenu" unique_id=491881351]
 layout_mode = 2
+
+[node name="LayersFoldButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LayersMenu/LayersVBox" unique_id=1153549570]
+layout_mode = 2
+
+[node name="FoldLabel" type="Label" parent="VBoxContainer/Workspace/HBoxContainer/LayersMenu/LayersVBox" unique_id=1026214758]
+layout_mode = 2
+text = "Layers"
+horizontal_alignment = 1
 
 [node name="AddLayerButton" type="Button" parent="VBoxContainer/Workspace/HBoxContainer/LayersMenu/LayersVBox" unique_id=351166049]
 layout_mode = 2
@@ -433,6 +653,11 @@ title = "Open a File"
 file_mode = 0
 access = 2
 filters = PackedStringArray(".gddraw")
+use_native_dialog = true
+
+[node name="SaveGifDialog" type="FileDialog" parent="." unique_id=1153289312]
+access = 2
+filters = PackedStringArray(".gif")
 use_native_dialog = true
 
 [node name="ShortcutsMenu" type="CanvasLayer" parent="." unique_id=594149773]

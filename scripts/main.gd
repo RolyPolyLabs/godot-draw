@@ -2,13 +2,18 @@ extends Control
 
 const PROJECT_FILE_EXTENSION: String = "gddraw"
 const PROJECT_FORMAT_ID: String = "gddraw"
-const PROJECT_FORMAT_VERSION: int = 1
+const PROJECT_FORMAT_VERSION: int = 2  # 2 = frames; version 1 files (single frame) still open
 const PROJECT_MAX_SIZE: int = 4096
 const IMPORT_SCALE_STEP: float = 1.1  # size change per mouse-wheel notch in the import menu
 const VIEW_ZOOM_STEP: float = 1.15     # canvas zoom per mouse-wheel notch
 const VIEW_ZOOM_MIN: float = 0.25
 const VIEW_ZOOM_MAX: float = 32.0
 const VIEW_MIN_VISIBLE_PX: float = 32.0
+const SELECT_MODES: Array[String] = ["lasso", "rectangle", "magic"]
+const SELECT_MODE_LABELS: Array[String] = ["Lasso", "Rectangle", "Magic"]
+const SELECTION_OUTLINE_DARK: Color = Color(0, 0, 0, 0.85)
+const SELECTION_OUTLINE_LIGHT: Color = Color(1, 1, 1, 0.95)
+const MOVE_GHOST_COLOR: Color = Color(0.5, 0.5, 0.5, 0.5)  # pixels being dragged
 
 enum ResizeAnchor {
 	CENTER,
@@ -73,12 +78,34 @@ enum ResizeAnchor {
 @export var shortcut_circle: Key = KEY_C
 @export var shortcut_reset_view: Key = KEY_0
 @export var shortcut_drag: Key = KEY_V
+
+@export_group("Panels")
+## Rotation for sideways fold labels: 90 reads top-to-bottom, -90 reads bottom-to-top.
+@export_range(-90, 90, 180) var fold_label_rotation_degrees: float = 90.0
+## Smallest frame thumbnail. In a VBoxContainer list, thumbnails grow to fill the list's width.
+@export var frame_thumb_size: Vector2 = Vector2(64, 64)
+## Largest thumbnail width in a VBoxContainer list (0 = no limit).
+@export var frame_thumb_max_width: float = 0.0
+## Pixel scale for GIF export (used when there is no GifScaleSpinBox). 4 = each pixel becomes 4x4.
+@export_range(1, 32) var gif_export_scale: int = 4
+## Colour/transparency of the previous frame shown by onion skin.
+@export var onion_skin_tint: Color = Color(1.0, 0.45, 0.45, 0.35)
+
+@export_group("Frame Shortcuts")
+@export var shortcut_prev_frame: Key = KEY_COMMA
+@export var shortcut_next_frame: Key = KEY_PERIOD
+@export var shortcut_play: Key = KEY_ENTER
+
+@export_group("Shortcuts")
 @export var shortcut_fill: Key = KEY_F
 @export var shortcut_toggle_grid: Key = KEY_G
 @export var shortcut_clear_canvas: Key = KEY_DELETE
 @export var shortcut_undo: Key = KEY_Z
 @export var shortcut_redo: Key = KEY_Y
-@export var shortcut_export_png: Key = KEY_S
+## Ctrl+this exports a PNG.
+@export var shortcut_export_png: Key = KEY_E
+## Ctrl+this saves the .gddraw file (Ctrl+Shift+this = Save As).
+@export var shortcut_save_project: Key = KEY_S
 
 var active_tool: String = "draw"
 var current_color: Color = Color.BLACK
@@ -149,14 +176,28 @@ var import_png_button: BaseButton
 var recenter_view_button: BaseButton
 var web_import_callback: JavaScriptObject
 
-# Drag (move layer) tool state
+# Drag / selection tool state
 var drag_button: BaseButton
-var is_moving_layer: bool = false
-var move_source: Image
+var select_mode: String = "rectangle"   # "lasso", "rectangle" or "magic"
+var has_selection: bool = false
+var selection_mask: PackedByteArray     # 1 byte per canvas pixel, 1 = selected
+var selection_bounds: Rect2i = Rect2i()
+var selection_edges: PackedVector2Array # outline segments, in canvas pixel units
+var is_selecting: bool = false
+var select_additive: bool = false
+var select_moved: bool = false
+var select_start: Vector2i = Vector2i.ZERO
+var select_current: Vector2i = Vector2i.ZERO
+var lasso_points: PackedVector2Array
+var is_moving_layer: bool = false       # true while dragging selected pixels
+var move_float: Image                   # the lifted (selected) pixels
+var move_base: Image                    # the layer with the selected pixels removed
+var move_ghost: Image                   # translucent grey stand-in shown while dragging
 var move_start_mouse: Vector2i = Vector2i.ZERO
 var move_offset: Vector2i = Vector2i.ZERO
 
 # View zoom / pan state
+var view_base_size: Vector2 = Vector2.ZERO  # canvas size at 100% zoom (fits the workspace)
 var view_zoom: float = 1.0
 var view_pan: Vector2 = Vector2.ZERO
 var view_panning: bool = false
@@ -181,6 +222,37 @@ var paint_button: BaseButton
 
 var layer_row_buttons: Array[Button] = []
 
+# Frames (see the "Frames" section at the end of the file).
+var frames: Array[Dictionary] = []
+var current_frame: int = 0
+var pending_remove_frame_index: int = -1
+var frame_buttons: Array[Button] = []
+var frames_list_container: Container
+var add_frame_button: BaseButton
+var duplicate_frame_button: BaseButton
+var remove_frame_button: BaseButton
+var move_frame_back_button: BaseButton
+var move_frame_forward_button: BaseButton
+var prev_frame_button: BaseButton
+var next_frame_button: BaseButton
+var play_button: BaseButton
+var fps_spinbox: SpinBox
+var loop_button: BaseButton
+var onion_skin_button: BaseButton
+var frame_label: Label
+var onion_rect: TextureRect
+var playback_rect: TextureRect
+var is_playing: bool = false
+var playback_fps: float = 12.0
+var playback_loop: bool = true
+var playback_time: float = 0.0
+var playback_index: int = 0
+var playback_textures: Array[ImageTexture] = []
+var onion_skin_enabled: bool = false
+var export_gif_button: BaseButton
+var gif_scale_spinbox: SpinBox
+var gif_save_dialog: FileDialog
+
 
 func _ready() -> void:
 	checkerboard_scale = max(1, checkerboard_scale)
@@ -197,6 +269,10 @@ func _ready() -> void:
 	_setup_ui()
 	_set_active_tool("draw", true)
 	_push_undo_snapshot()
+	_bind_frames_menu()
+	_init_frames()
+	_bind_gif_export()
+	_setup_auto_tooltips()
 
 func _capture_base_canvas_extent() -> void:
 	if canvas_layers_root == null:
@@ -252,10 +328,9 @@ func _update_canvas_aspect_ratio() -> void:
 		target_w = target_h * aspect
 
 	var target_size := Vector2(maxf(16.0, round(target_w)), maxf(16.0, round(target_h)))
-	# custom_minimum_size stays at the unzoomed "fit" size so the surrounding layout never grows;
-	# the zoomed size/position is applied on top by _apply_view_transform().
-	canvas_layers_root.custom_minimum_size = target_size
-	canvas_layers_root.size = target_size
+	# view_base_size is the unzoomed "fit" size; _apply_view_transform() derives the actual
+	# size, position and minimum size from it and the current zoom.
+	view_base_size = target_size
 	_apply_view_transform()
 
 	if grid_overlay:
@@ -268,10 +343,16 @@ func _update_canvas_aspect_ratio() -> void:
 func _apply_view_transform() -> void:
 	if canvas_layers_root == null:
 		return
-	var base: Vector2 = canvas_layers_root.custom_minimum_size
+	var base: Vector2 = view_base_size
 	if base.x <= 0.0 or base.y <= 0.0:
 		return
 	var zoomed: Vector2 = (base * view_zoom).round()
+	# A Control can never be smaller than its minimum size, so when zoomed out the minimum
+	# must shrink too (otherwise the canvas stays full-size and drifts off-centre).
+	# When zoomed in it stays at the base size so the surrounding layout never grows.
+	var min_size: Vector2 = (base * minf(view_zoom, 1.0)).round()
+	if canvas_layers_root.custom_minimum_size != min_size:
+		canvas_layers_root.custom_minimum_size = min_size
 	canvas_layers_root.size = zoomed
 	var parent_ctrl := canvas_layers_root.get_parent() as Control
 	if parent_ctrl != null:
@@ -287,25 +368,20 @@ func _apply_view_transform() -> void:
 	if pixel_canvas:
 		pixel_canvas.queue_redraw()
 
-# Zooms so the canvas point under `mouse_in_parent` stays under the cursor.
-func _zoom_view_at(factor: float, mouse_in_parent: Vector2) -> void:
+# Zooms around the centre of the view (not the mouse). Unpanned, the canvas stays centred;
+# after panning, the canvas point in the middle of the view stays in the middle.
+func _zoom_view(factor: float) -> void:
 	if canvas_layers_root == null:
 		return
-	var parent_ctrl := canvas_layers_root.get_parent() as Control
-	var base: Vector2 = canvas_layers_root.custom_minimum_size
-	if parent_ctrl == null or base.x <= 0.0 or base.y <= 0.0:
+	var base: Vector2 = view_base_size
+	if base.x <= 0.0 or base.y <= 0.0:
 		return
 	var new_zoom: float = clampf(view_zoom * factor, VIEW_ZOOM_MIN, VIEW_ZOOM_MAX)
 	if absf(new_zoom - 1.0) < 0.03:
 		new_zoom = 1.0  # easy to land back on the default size
 	if is_equal_approx(new_zoom, view_zoom):
 		return
-	var old_size: Vector2 = canvas_layers_root.size
-	var old_pos: Vector2 = canvas_layers_root.position
-	var frac: Vector2 = (mouse_in_parent - old_pos) / old_size
-	var new_size: Vector2 = (base * new_zoom).round()
-	var new_pos: Vector2 = mouse_in_parent - frac * new_size
-	view_pan = new_pos - (parent_ctrl.size - new_size) * 0.5
+	view_pan *= new_zoom / view_zoom
 	view_zoom = new_zoom
 	_apply_view_transform()
 
@@ -338,7 +414,7 @@ func _handle_view_input(event: InputEvent) -> bool:
 			if mb.pressed:
 				var steps: float = mb.factor if mb.factor > 0.0 else 1.0
 				var factor: float = pow(VIEW_ZOOM_STEP, steps)
-				_zoom_view_at(factor if mb.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0 / factor, mouse_in_parent)
+				_zoom_view(factor if mb.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0 / factor)
 			return true
 		if mb.button_index == MOUSE_BUTTON_MIDDLE:
 			view_panning = mb.pressed
@@ -352,10 +428,18 @@ func _handle_view_input(event: InputEvent) -> bool:
 	return false
 
 func _on_canvas_container_gui_input(event: InputEvent) -> void:
+	var parent_ctrl := canvas_layers_root.get_parent() as Control
 	if _handle_view_input(event):
-		var parent_ctrl := canvas_layers_root.get_parent() as Control
 		if parent_ctrl:
 			parent_ctrl.accept_event()
+		return
+	# Selection tool: a left click in the empty area around the canvas clears the selection.
+	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+		if active_tool == "move" and not import_active and not is_moving_layer and not is_selecting:
+			if has_selection:
+				_clear_selection()
+			if parent_ctrl:
+				parent_ctrl.accept_event()
 
 func _resolve_nodes() -> void:
 	color_picker = _find_first([
@@ -514,6 +598,20 @@ func _resolve_nodes() -> void:
 		"ResizeButton"
 	]) as BaseButton
 
+	# Name-based fallbacks, so menus can be re-parented (e.g. wrapped in a FoldableContainer)
+	# without breaking the fixed paths above.
+	if clear_button == null:
+		clear_button = find_child("ClearButton", true, false) as Button
+	if export_button == null:
+		export_button = find_child("ExportPngButton", true, false) as Button
+	if grid_toggle == null:
+		grid_toggle = find_child("GridToggleButton", true, false) as Button
+	if undo_button == null:
+		undo_button = find_child("UndoButton", true, false) as Button
+	if redo_button == null:
+		redo_button = find_child("RedoButton", true, false) as Button
+	if save_dialog == null:
+		save_dialog = find_child("SavePngDialog", true, false) as FileDialog
 	if export_layer_button == null:
 		export_layer_button = find_child("ExportLayer", true, false) as BaseButton
 	if draw_button == null:
@@ -843,6 +941,11 @@ func _sync_layer_visual_order() -> void:
 		checkerboard.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		insert_idx = checkerboard.get_index() + 1
 
+	# Onion skin (previous frame) sits under every layer.
+	if onion_rect != null and is_instance_valid(onion_rect) and onion_rect.get_parent() == stack_parent:
+		stack_parent.move_child(onion_rect, clampi(insert_idx, 0, stack_parent.get_child_count() - 1))
+		insert_idx = onion_rect.get_index() + 1
+
 	# index 0 = top-most layer, so bottom-most layer goes first and top-most sits highest among layer rects.
 	for i in range(layers.size() - 1, -1, -1):
 		var entry: Dictionary = layers[i]
@@ -861,6 +964,10 @@ func _sync_layer_visual_order() -> void:
 			rect_node.texture = tex_node
 			stack_parent.move_child(rect_node, clampi(insert_idx, 0, stack_parent.get_child_count() - 1))
 			insert_idx += 1
+
+	# Animation playback image sits just above the layers.
+	if playback_rect != null and is_instance_valid(playback_rect) and playback_rect.get_parent() == stack_parent:
+		stack_parent.move_child(playback_rect, clampi(insert_idx, 0, stack_parent.get_child_count() - 1))
 
 	if preview_canvas != null and is_instance_valid(preview_canvas) and preview_canvas.get_parent() == stack_parent:
 		preview_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1169,12 +1276,17 @@ func _on_confirm_dialog_confirmed() -> void:
 	var target_size: Vector2i = pending_resize_size
 	var remove_idx: int = pending_remove_layer_index
 	var project_text: String = pending_project_text
+	var remove_frame_idx: int = pending_remove_frame_index
 	pending_confirm_action = ""
 	pending_resize_size = Vector2i(-1, -1)
 	pending_remove_layer_index = -1
+	pending_remove_frame_index = -1
 	pending_project_text = ""
 
 	match action:
+		"remove_frame":
+			if remove_frame_idx >= 0:
+				_perform_remove_frame(remove_frame_idx)
 		"open_project":
 			if project_text != "":
 				_load_project_from_text(project_text)
@@ -1191,6 +1303,7 @@ func _on_confirm_dialog_canceled() -> void:
 	pending_confirm_action = ""
 	pending_resize_size = Vector2i(-1, -1)
 	pending_remove_layer_index = -1
+	pending_remove_frame_index = -1
 	pending_project_text = ""
 	_sync_resize_inputs()
 
@@ -1214,6 +1327,8 @@ func _configure_mouse_filters() -> void:
 		pixel_canvas.mouse_filter = Control.MOUSE_FILTER_STOP
 		if not pixel_canvas.gui_input.is_connected(_on_canvas_gui_input):
 			pixel_canvas.gui_input.connect(_on_canvas_gui_input)
+		if not pixel_canvas.draw.is_connected(_on_pixel_canvas_draw_selection):
+			pixel_canvas.draw.connect(_on_pixel_canvas_draw_selection)
 
 func _get_checker_square_px() -> int:
 	if checkerboard and checkerboard.size.x > 0.0 and checkerboard.size.y > 0.0 and grid_size.x > 0 and grid_size.y > 0:
@@ -1386,7 +1501,113 @@ func _on_resize_mode_selected(index: int) -> void:
 	if parsed != -1:
 		resize_anchor = parsed as ResizeAnchor
 
+# ---------------------------------------------------------------------------
+# Sideways folding for side panels.
+# Any button named "...FoldButton" (e.g. ToolsFoldButton, LayersFoldButton) hides the other
+# nodes that share its parent when pressed, so the panel shrinks to the button's width.
+# Turn on "Button Pressed" in the Inspector to start a panel folded.
+# Buttons without an icon get an arrow pointing the way the panel will move.
+# ---------------------------------------------------------------------------
+
+func _setup_side_fold_buttons() -> void:
+	for node in find_children("*FoldButton", "BaseButton", true, false):
+		var btn := node as BaseButton
+		btn.toggle_mode = true
+		btn.focus_mode = Control.FOCUS_NONE
+		var cb := _on_side_fold_toggled.bind(btn)
+		if not btn.toggled.is_connected(cb):
+			btn.toggled.connect(cb)
+		_apply_side_fold(btn, btn.button_pressed)
+
+func _on_side_fold_toggled(folded: bool, btn: BaseButton) -> void:
+	_apply_side_fold(btn, folded)
+
+# "SecondBarFoldButton" -> the node named "SecondBar" / "Second Bar" (spaces and case ignored).
+# Returns null if no other node matches, in which case the button folds its siblings.
+func _find_fold_target(btn: BaseButton) -> CanvasItem:
+	if btn.has_meta("fold_target_checked"):
+		if not btn.has_meta("fold_target"):
+			return null
+		var cached: Variant = btn.get_meta("fold_target")
+		return cached as CanvasItem if is_instance_valid(cached) else null
+	btn.set_meta("fold_target_checked", true)
+	var prefix: String = String(btn.name).trim_suffix("FoldButton").replace(" ", "").to_lower()
+	if prefix.is_empty():
+		return null
+	for node in find_children("*", "CanvasItem", true, false):
+		if node == btn or node.is_ancestor_of(btn):
+			continue
+		if String(node.name).replace(" ", "").to_lower() == prefix:
+			btn.set_meta("fold_target", node)
+			return node as CanvasItem
+	return null
+
+func _apply_side_fold(btn: BaseButton, folded: bool) -> void:
+	# Named target elsewhere in the scene (e.g. TopBar button folding Second Bar): fold it up/down.
+	var target: CanvasItem = _find_fold_target(btn)
+	if target != null:
+		target.visible = not folded
+		if btn is Button and (btn as Button).icon == null:
+			(btn as Button).text = "▼" if folded else "▲"
+		return
+	var parent: Node = btn.get_parent()
+	if parent == null:
+		return
+	for child in parent.get_children():
+		if child == btn or not (child is CanvasItem):
+			continue
+		if String(child.name).ends_with("FoldLabel") and not (child is Label) and child is Control:
+			# A plain Control holding a Label: the Label is turned sideways (see _layout_sideways_label).
+			var holder := child as Control
+			holder.visible = folded
+			if not holder.resized.is_connected(_layout_sideways_label.bind(holder)):
+				holder.resized.connect(_layout_sideways_label.bind(holder))
+			_layout_sideways_label(holder)
+		elif child is Label and String(child.name).ends_with("FoldLabel"):
+			# Shown only while folded, written top-to-bottom to fit the narrow strip.
+			var lbl := child as Label
+			if not lbl.has_meta("fold_label_text"):
+				lbl.set_meta("fold_label_text", lbl.text)
+			var src: String = String(lbl.get_meta("fold_label_text"))
+			lbl.text = "\n".join(src.split("")) if not src.contains("\n") else src
+			lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			lbl.visible = folded
+		else:
+			(child as CanvasItem).visible = not folded
+	# Arrow for text buttons: a left-side panel folds toward the left, a right-side one toward the right.
+	if btn is Button and (btn as Button).icon == null:
+		var on_left: bool = true
+		if pixel_canvas:
+			on_left = btn.get_global_rect().get_center().x < pixel_canvas.get_global_rect().get_center().x
+		var folds_left: bool = on_left
+		(btn as Button).text = ("▶" if folded else "◀") if folds_left else ("◀" if folded else "▶")
+
+# Rotates the first Label inside `holder` by fold_label_rotation_degrees and sizes the holder
+# so the rotated text fits, centred horizontally in the strip.
+func _layout_sideways_label(holder: Control) -> void:
+	var lbl: Label = null
+	for c in holder.get_children():
+		if c is Label:
+			lbl = c as Label
+			break
+	if lbl == null:
+		return
+	var text_size: Vector2 = lbl.get_combined_minimum_size()
+	lbl.size = text_size
+	lbl.pivot_offset = Vector2.ZERO
+	lbl.rotation_degrees = fold_label_rotation_degrees
+	# Rotated size is (height, width); reserve that much room in the strip.
+	var needed := Vector2(text_size.y, text_size.x)
+	if holder.custom_minimum_size != needed:
+		holder.custom_minimum_size = needed
+	var x0: float = maxf(0.0, (holder.size.x - needed.x) * 0.5)
+	if fold_label_rotation_degrees < 0.0:
+		lbl.position = Vector2(x0, text_size.x)   # -90°: reads bottom to top
+	else:
+		lbl.position = Vector2(x0 + text_size.y, 0.0)  # +90°: reads top to bottom
+
 func _setup_ui() -> void:
+	_setup_side_fold_buttons()
 	if draw_button:
 		draw_button.toggle_mode = true
 		if not draw_button.toggled.is_connected(_on_draw_button_toggled):
@@ -1411,10 +1632,16 @@ func _setup_ui() -> void:
 		circle_button.toggle_mode = true
 		if not circle_button.toggled.is_connected(_on_circle_button_toggled):
 			circle_button.toggled.connect(_on_circle_button_toggled)
-	if drag_button:
+	if drag_button is MenuButton:
+		# MenuButton: its list (set up in the Inspector) picks the mode and opens to the side.
+		_setup_drag_menu_button(drag_button as MenuButton)
+		_update_drag_button_tooltip()
+	elif drag_button:
+		# Plain button: just selects the tool (uses the current mode).
 		drag_button.toggle_mode = true
 		if not drag_button.toggled.is_connected(_on_drag_button_toggled):
 			drag_button.toggled.connect(_on_drag_button_toggled)
+		_update_drag_button_tooltip()
 	if paint_button:
 		paint_button.toggle_mode = true
 		if not paint_button.toggled.is_connected(_on_paint_button_toggled):
@@ -1475,6 +1702,10 @@ func _setup_ui() -> void:
 		recenter_view_button.pressed.connect(_recenter_view)
 	if import_png_button and not import_png_button.pressed.is_connected(_on_import_png_pressed):
 		import_png_button.pressed.connect(_on_import_png_pressed)
+	if save_dialog:
+		# Correct filter so the dialog itself adds ".png" (a filter like "png" adds it without the dot).
+		save_dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+		save_dialog.filters = PackedStringArray(["*.png ; PNG Image"])
 	if save_dialog and not save_dialog.file_selected.is_connected(_save_png_to_path):
 		save_dialog.file_selected.connect(_save_png_to_path)
 
@@ -1567,10 +1798,13 @@ func _compute_blit_offsets(old_size: Vector2i, new_size: Vector2i, anchor: Resiz
 
 func resize_canvas(new_size: Vector2i) -> void:
 	var target_size := Vector2i(maxi(1, new_size.x), maxi(1, new_size.y))
+	_stop_playback()
 	_cancel_import_placement()
 	view_zoom = 1.0
 	view_pan = Vector2.ZERO
 	_finish_move_drag()
+	if target_size != grid_size:
+		_clear_selection()  # the mask is sized to the old canvas
 	if target_size == grid_size and image != null and preview_image != null and not layers.is_empty():
 		_update_canvas_aspect_ratio()
 		_sync_resize_inputs()
@@ -1594,6 +1828,7 @@ func resize_canvas(new_size: Vector2i) -> void:
 		var rect_node := layers[i].get("rect") as TextureRect
 		if rect_node != null and is_instance_valid(rect_node):
 			rect_node.texture = resized_tex
+	_resize_stored_frames(src_rect, blit_info["dst_pos"])
 
 	image = _create_blank_layer_image(grid_size)
 	canvas_texture = ImageTexture.create_from_image(image)
@@ -1627,6 +1862,7 @@ func resize_canvas(new_size: Vector2i) -> void:
 	_apply_auto_grid_scale()
 	_sync_resize_inputs()
 	_sync_resize_mode_option()
+	_rebuild_frames_ui()
 
 	if grid_overlay:
 		grid_overlay.queue_redraw()
@@ -1671,22 +1907,48 @@ func _execute_command(command_id: String) -> void:
 		"redo":
 			redo()
 		"clear_canvas":
-			clear_canvas()
+			# With a selection, Delete erases just the selected pixels.
+			if has_selection:
+				_delete_selected_pixels()
+			else:
+				clear_canvas()
+		"select_all":
+			_set_active_tool("move", true)
+			_select_all()
 		"export_png":
 			_on_export_pressed()
+		"save_project":
+			_quick_save_project()
+		"save_project_as":
+			_on_save_project_pressed()
+		"prev_frame":
+			_step_frame(-1)
+		"next_frame":
+			_step_frame(1)
+		"toggle_play":
+			_toggle_playback()
 
 func _resolve_command_for_key(key_event: InputEventKey) -> String:
 	var code: Key = key_event.keycode
 	if code == KEY_NONE:
 		code = key_event.physical_keycode
 
+	if key_event.ctrl_pressed and not key_event.alt_pressed and key_event.shift_pressed:
+		if shortcut_save_project != KEY_NONE and code == shortcut_save_project:
+			return "save_project_as"
+		return ""
+
 	if key_event.ctrl_pressed and not key_event.alt_pressed and not key_event.shift_pressed:
+		if shortcut_save_project != KEY_NONE and code == shortcut_save_project:
+			return "save_project"
 		if shortcut_undo != KEY_NONE and code == shortcut_undo:
 			return "undo"
 		if shortcut_redo != KEY_NONE and code == shortcut_redo:
 			return "redo"
 		if shortcut_export_png != KEY_NONE and code == shortcut_export_png:
 			return "export_png"
+		if code == KEY_A:
+			return "select_all"
 		return ""
 
 	if not key_event.ctrl_pressed and not key_event.alt_pressed and not key_event.shift_pressed:
@@ -1712,6 +1974,12 @@ func _resolve_command_for_key(key_event: InputEventKey) -> String:
 			return "toggle_grid"
 		if shortcut_clear_canvas != KEY_NONE and code == shortcut_clear_canvas:
 			return "clear_canvas"
+		if shortcut_prev_frame != KEY_NONE and code == shortcut_prev_frame:
+			return "prev_frame"
+		if shortcut_next_frame != KEY_NONE and code == shortcut_next_frame:
+			return "next_frame"
+		if shortcut_play != KEY_NONE and (code == shortcut_play or (shortcut_play == KEY_ENTER and code == KEY_KP_ENTER)):
+			return "toggle_play"
 
 	return ""
 
@@ -1734,6 +2002,18 @@ func _unhandled_input(event: InputEvent) -> void:
 			_update_shape_drag(shape_raw_end, key_event.pressed)
 		return
 	if not key_event.pressed or key_event.echo:
+		return
+
+	# Esc: cancel an in-progress selection, otherwise deselect.
+	if key_event.keycode == KEY_ESCAPE and (has_selection or is_selecting):
+		if is_selecting:
+			is_selecting = false
+			lasso_points = PackedVector2Array()
+			if pixel_canvas:
+				pixel_canvas.queue_redraw()
+		elif not is_moving_layer:
+			_clear_selection()
+		accept_event()
 		return
 
 	var command_id := _resolve_command_for_key(key_event)
@@ -1772,20 +2052,29 @@ func _on_canvas_gui_input(event: InputEvent) -> void:
 		pixel_canvas.accept_event()
 		return
 
+	# During animation playback the canvas can be zoomed/panned but not drawn on.
+	if is_playing:
+		return
+
 	# While the import menu is open, the canvas only moves/resizes the imported image.
 	if _handle_import_canvas_input(event, unclamped_coord, local_pos, rect_size):
 		pixel_canvas.accept_event()
 		return
 
-	# Drag tool: left-drag moves the whole active layer (pixels pushed offscreen are cropped on release).
+	# Drag tool: select (lasso / rectangle / magic) and drag the selection to move it.
 	if active_tool == "move":
+		# Nearest pixel corner (grid line intersection) under the mouse; the lasso snaps to these.
+		var corner_coord := Vector2i(
+			int(round((local_pos.x / rect_size.x) * float(grid_size.x))),
+			int(round((local_pos.y / rect_size.y) * float(grid_size.y)))
+		)
 		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 			if event.pressed:
-				_begin_move_drag(unclamped_coord)
+				_on_select_tool_press(unclamped_coord, corner_coord, event.shift_pressed, event.ctrl_pressed)
 			else:
-				_finish_move_drag()
-		elif event is InputEventMouseMotion and is_moving_layer:
-			_update_move_drag(unclamped_coord)
+				_on_select_tool_release()
+		elif event is InputEventMouseMotion:
+			_on_select_tool_motion(unclamped_coord, corner_coord)
 		return
 
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
@@ -1844,17 +2133,283 @@ func _on_canvas_gui_input(event: InputEvent) -> void:
 			_refresh_active_layer_texture()
 
 # ---------------------------------------------------------------------------
-# Drag tool (moves the active layer)
+# Drag tool = selection tool with three modes (chosen from the DragButton flyout):
+#   Rectangle: drag a box        Lasso: draw a freehand outline
+#   Magic:     click to select the connected area of the same colour (active layer)
+# Hold Ctrl to add to the current selection. Drag inside the selection, or Shift+drag
+# from anywhere, to move those pixels (offscreen parts are cropped on release). Esc deselects, Delete erases the
+# selected pixels, Ctrl+A selects everything.
 # ---------------------------------------------------------------------------
+
+func _sel_index(p: Vector2i) -> int:
+	return p.y * grid_size.x + p.x
+
+func _is_selected(p: Vector2i) -> bool:
+	return has_selection and _is_valid_pixel(p) and selection_mask[_sel_index(p)] == 1
+
+func _clamp_to_canvas(p: Vector2i) -> Vector2i:
+	return Vector2i(clampi(p.x, 0, grid_size.x - 1), clampi(p.y, 0, grid_size.y - 1))
+
+func _clear_selection() -> void:
+	has_selection = false
+	is_selecting = false
+	selection_mask = PackedByteArray()
+	selection_edges = PackedVector2Array()
+	selection_bounds = Rect2i()
+	lasso_points = PackedVector2Array()
+	if pixel_canvas:
+		pixel_canvas.queue_redraw()
+
+func _new_empty_mask() -> PackedByteArray:
+	var m := PackedByteArray()
+	m.resize(grid_size.x * grid_size.y)
+	m.fill(0)
+	return m
+
+# Replaces (or with `additive`, adds to) the selection.
+func _apply_selection_mask(new_mask: PackedByteArray, additive: bool) -> void:
+	if additive and has_selection and selection_mask.size() == new_mask.size():
+		for i in range(new_mask.size()):
+			if selection_mask[i] == 1:
+				new_mask[i] = 1
+	var min_p := Vector2i(grid_size.x, grid_size.y)
+	var max_p := Vector2i(-1, -1)
+	for y in range(grid_size.y):
+		var row: int = y * grid_size.x
+		for x in range(grid_size.x):
+			if new_mask[row + x] == 1:
+				min_p.x = mini(min_p.x, x)
+				min_p.y = mini(min_p.y, y)
+				max_p.x = maxi(max_p.x, x)
+				max_p.y = maxi(max_p.y, y)
+	if max_p.x < 0:
+		_clear_selection()
+		return
+	selection_mask = new_mask
+	selection_bounds = Rect2i(min_p, max_p - min_p + Vector2i.ONE)
+	has_selection = true
+	_rebuild_selection_edges()
+
+# Outline segments (pairs of points, in canvas pixel units) between selected and unselected pixels.
+func _rebuild_selection_edges() -> void:
+	var edges := PackedVector2Array()
+	var b := selection_bounds
+	for y in range(b.position.y, b.end.y):
+		for x in range(b.position.x, b.end.x):
+			var p := Vector2i(x, y)
+			if not _is_selected(p):
+				continue
+			if not _is_selected(Vector2i(x - 1, y)):
+				edges.append_array([Vector2(x, y), Vector2(x, y + 1)])
+			if not _is_selected(Vector2i(x + 1, y)):
+				edges.append_array([Vector2(x + 1, y), Vector2(x + 1, y + 1)])
+			if not _is_selected(Vector2i(x, y - 1)):
+				edges.append_array([Vector2(x, y), Vector2(x + 1, y)])
+			if not _is_selected(Vector2i(x, y + 1)):
+				edges.append_array([Vector2(x, y + 1), Vector2(x + 1, y + 1)])
+	selection_edges = edges
+	if pixel_canvas:
+		pixel_canvas.queue_redraw()
+
+func _select_all() -> void:
+	var m := _new_empty_mask()
+	m.fill(1)
+	_apply_selection_mask(m, false)
+
+func _rect_selection_mask(a: Vector2i, b: Vector2i) -> PackedByteArray:
+	var m := _new_empty_mask()
+	for y in range(mini(a.y, b.y), maxi(a.y, b.y) + 1):
+		for x in range(mini(a.x, b.x), maxi(a.x, b.x) + 1):
+			m[y * grid_size.x + x] = 1
+	return m
+
+# Lasso points are pixel corners joined only by horizontal/vertical steps along grid lines,
+# so the outline runs exactly on pixel edges. A pixel is selected if its centre is inside.
+func _lasso_selection_mask(points: PackedVector2Array) -> PackedByteArray:
+	var m := _new_empty_mask()
+	var poly: PackedVector2Array = _lasso_closed_path(points)
+	if poly.size() < 4:
+		return m
+	var min_v := Vector2(INF, INF)
+	var max_v := Vector2(-INF, -INF)
+	for v in poly:
+		min_v = min_v.min(v)
+		max_v = max_v.max(v)
+	var x0: int = maxi(0, int(min_v.x))
+	var y0: int = maxi(0, int(min_v.y))
+	var x1: int = mini(grid_size.x - 1, int(max_v.x) - 1)
+	var y1: int = mini(grid_size.y - 1, int(max_v.y) - 1)
+	for y in range(y0, y1 + 1):
+		for x in range(x0, x1 + 1):
+			if Geometry2D.is_point_in_polygon(Vector2(x + 0.5, y + 0.5), poly):
+				m[y * grid_size.x + x] = 1
+	return m
+
+# Corner-to-corner path that only moves along grid lines (a staircase for diagonal moves).
+func _grid_edge_path(a: Vector2i, b: Vector2i) -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
+	var steps: Array[Vector2i] = _get_line_points(a, b)
+	for i in range(1, steps.size()):
+		var prev: Vector2i = steps[i - 1]
+		var cur: Vector2i = steps[i]
+		if prev.x != cur.x and prev.y != cur.y:
+			out.append(Vector2i(cur.x, prev.y))  # turn the diagonal step into two edge steps
+		out.append(cur)
+	return out
+
+# Adds a lasso corner, filling in the grid-edge steps from the previous corner.
+func _append_lasso_corner(corner: Vector2i) -> bool:
+	var pt := Vector2(corner)
+	if lasso_points.is_empty():
+		lasso_points.append(pt)
+		return true
+	var last := Vector2i(lasso_points[lasso_points.size() - 1])
+	if last == corner:
+		return false
+	for p in _grid_edge_path(last, corner):
+		lasso_points.append(Vector2(p))
+	return true
+
+# The lasso path plus the grid-edge steps that close it back to the start.
+func _lasso_closed_path(points: PackedVector2Array) -> PackedVector2Array:
+	var poly := PackedVector2Array(points)
+	if points.size() >= 2:
+		var last := Vector2i(points[points.size() - 1])
+		var first := Vector2i(points[0])
+		var closing: Array[Vector2i] = _grid_edge_path(last, first)
+		for i in range(closing.size() - 1):  # skip the final point (== first)
+			poly.append(Vector2(closing[i]))
+	return poly
+
+# Magic wand: connected (4-way) pixels of exactly the clicked colour on the active layer.
+func _magic_selection_mask(start: Vector2i) -> PackedByteArray:
+	var m := _new_empty_mask()
+	var img: Image = _get_active_layer_image()
+	if img == null or not _is_valid_pixel(start):
+		return m
+	var target: Color = img.get_pixel(start.x, start.y)
+	var queue: Array[Vector2i] = [start]
+	m[_sel_index(start)] = 1
+	var head: int = 0
+	while head < queue.size():
+		var cur: Vector2i = queue[head]
+		head += 1
+		for n in [Vector2i(cur.x + 1, cur.y), Vector2i(cur.x - 1, cur.y), Vector2i(cur.x, cur.y + 1), Vector2i(cur.x, cur.y - 1)]:
+			if _is_valid_pixel(n) and m[_sel_index(n)] == 0 and _colors_match(img.get_pixel(n.x, n.y), target):
+				m[_sel_index(n)] = 1
+				queue.append(n)
+	return m
+
+func _on_select_tool_press(c: Vector2i, corner: Vector2i, shift: bool, ctrl: bool) -> void:
+	if is_moving_layer or is_selecting:
+		return
+	# Move the selection: drag inside it, or hold Shift and drag from anywhere.
+	# The move lasts until the mouse button is released (letting go of Shift doesn't stop it).
+	if has_selection and not ctrl and (shift or _is_selected(c)):
+		_begin_move_drag(c)
+		return
+	# Ctrl = add to the current selection.
+	select_additive = ctrl
+	select_moved = false
+	match select_mode:
+		"magic":
+			if _is_valid_pixel(c):
+				_apply_selection_mask(_magic_selection_mask(c), ctrl)
+			elif not ctrl:
+				_clear_selection()
+		"lasso":
+			is_selecting = true
+			lasso_points = PackedVector2Array()
+			_append_lasso_corner(corner)
+		_:
+			is_selecting = true
+			select_start = _clamp_to_canvas(c)
+			select_current = select_start
+	if pixel_canvas:
+		pixel_canvas.queue_redraw()
+
+func _on_select_tool_motion(c: Vector2i, corner: Vector2i) -> void:
+	if is_moving_layer:
+		_update_move_drag(c)
+		return
+	if not is_selecting:
+		return
+	if select_mode == "lasso":
+		if _append_lasso_corner(corner):
+			select_moved = true
+	else:
+		var cur: Vector2i = _clamp_to_canvas(c)
+		if cur != select_current:
+			select_current = cur
+			select_moved = true
+	if pixel_canvas:
+		pixel_canvas.queue_redraw()
+
+func _on_select_tool_release() -> void:
+	if is_moving_layer:
+		_finish_move_drag()
+		return
+	if not is_selecting:
+		return
+	is_selecting = false
+	if not select_moved:
+		# A plain click (no drag) outside the selection deselects.
+		if not select_additive:
+			_clear_selection()
+	elif select_mode == "lasso":
+		if lasso_points.size() >= 3:
+			_apply_selection_mask(_lasso_selection_mask(lasso_points), select_additive)
+	else:
+		_apply_selection_mask(_rect_selection_mask(select_start, select_current), select_additive)
+	lasso_points = PackedVector2Array()
+	if pixel_canvas:
+		pixel_canvas.queue_redraw()
+
+func _cancel_select_interaction() -> void:
+	is_selecting = false
+	lasso_points = PackedVector2Array()
+	_finish_move_drag()
+
+# --- Moving the selected pixels ---
 
 func _begin_move_drag(mouse_coord: Vector2i) -> void:
 	var target_img: Image = _get_active_layer_image()
-	if target_img == null or is_moving_layer:
+	if target_img == null or is_moving_layer or not has_selection:
 		return
+	# Lift the selected pixels into a floating image; leave transparency behind.
+	var b := selection_bounds
+	move_float = target_img.get_region(b)
+	move_base = target_img.duplicate()
+	for y in range(b.position.y, b.end.y):
+		for x in range(b.position.x, b.end.x):
+			if selection_mask[y * grid_size.x + x] == 1:
+				move_base.set_pixel(x, y, Color(0, 0, 0, 0))
+			else:
+				move_float.set_pixel(x - b.position.x, y - b.position.y, Color(0, 0, 0, 0))
+	# Ghost shown while dragging: same shape as the lifted pixels, in translucent grey.
+	move_ghost = Image.create(b.size.x, b.size.y, false, Image.FORMAT_RGBA8)
+	move_ghost.fill(Color(0, 0, 0, 0))
+	for gy in range(b.size.y):
+		for gx in range(b.size.x):
+			if move_float.get_pixel(gx, gy).a > 0.0:
+				move_ghost.set_pixel(gx, gy, MOVE_GHOST_COLOR)
 	is_moving_layer = true
-	move_source = target_img.duplicate()
 	move_start_mouse = mouse_coord
 	move_offset = Vector2i.ZERO
+	# The real pixels stay off the layer until release; only the grey ghost is shown.
+	target_img.copy_from(move_base)
+	_refresh_active_layer_texture()
+	_show_move_ghost()
+
+func _show_move_ghost() -> void:
+	if preview_image == null or move_ghost == null:
+		return
+	preview_image.fill(Color(0, 0, 0, 0))
+	_blit_clipped(preview_image, move_ghost, selection_bounds.position + move_offset)
+	if preview_texture:
+		preview_texture.update(preview_image)
+	if pixel_canvas:
+		pixel_canvas.queue_redraw()
 
 func _update_move_drag(mouse_coord: Vector2i) -> void:
 	if not is_moving_layer:
@@ -1863,21 +2418,174 @@ func _update_move_drag(mouse_coord: Vector2i) -> void:
 	if new_offset == move_offset:
 		return
 	move_offset = new_offset
-	var target_img: Image = _get_active_layer_image()
-	if target_img == null:
-		return
-	target_img.fill(Color(0, 0, 0, 0))
-	_blit_clipped(target_img, move_source, move_offset)
-	_refresh_active_layer_texture()
+	_show_move_ghost()
 
 func _finish_move_drag() -> void:
 	if not is_moving_layer:
 		return
 	is_moving_layer = false
-	move_source = null
-	if move_offset != Vector2i.ZERO:
-		_push_undo_snapshot()
+	var offset: Vector2i = move_offset
 	move_offset = Vector2i.ZERO
+	# Drop the real pixels at their new spot (offscreen parts are cropped).
+	var target_img: Image = _get_active_layer_image()
+	if target_img != null and move_base != null and move_float != null:
+		target_img.copy_from(move_base)
+		_blend_clipped(target_img, move_float, selection_bounds.position + offset)
+		_refresh_active_layer_texture()
+	move_float = null
+	move_base = null
+	move_ghost = null
+	_clear_line_preview()
+	if pixel_canvas:
+		pixel_canvas.queue_redraw()
+	if offset == Vector2i.ZERO:
+		return
+	# Move the selection along with the pixels (parts pushed offscreen are dropped).
+	var shifted := _new_empty_mask()
+	var b := selection_bounds
+	for y in range(b.position.y, b.end.y):
+		for x in range(b.position.x, b.end.x):
+			if selection_mask[y * grid_size.x + x] == 1:
+				var np := Vector2i(x, y) + offset
+				if _is_valid_pixel(np):
+					shifted[_sel_index(np)] = 1
+	_apply_selection_mask(shifted, false)
+	_push_undo_snapshot()
+
+func _delete_selected_pixels() -> void:
+	var target_img: Image = _get_active_layer_image()
+	if target_img == null or not has_selection:
+		return
+	var b := selection_bounds
+	for y in range(b.position.y, b.end.y):
+		for x in range(b.position.x, b.end.x):
+			if selection_mask[y * grid_size.x + x] == 1:
+				target_img.set_pixel(x, y, Color(0, 0, 0, 0))
+	_refresh_active_layer_texture()
+	_push_undo_snapshot()
+
+# Like _blit_clipped, but alpha-blends (moved pixels sit on top of what's underneath).
+func _blend_clipped(dst: Image, src: Image, pos: Vector2i) -> void:
+	var x0: int = maxi(0, pos.x)
+	var y0: int = maxi(0, pos.y)
+	var x1: int = mini(dst.get_width(), pos.x + src.get_width())
+	var y1: int = mini(dst.get_height(), pos.y + src.get_height())
+	if x1 <= x0 or y1 <= y0:
+		return
+	dst.blend_rect(src, Rect2i(x0 - pos.x, y0 - pos.y, x1 - x0, y1 - y0), Vector2i(x0, y0))
+
+# --- Drawing the selection outline / in-progress selection ---
+
+func _on_pixel_canvas_draw_selection() -> void:
+	if pixel_canvas == null or grid_size.x <= 0 or grid_size.y <= 0:
+		return
+	var cell := Vector2(pixel_canvas.size.x / float(grid_size.x), pixel_canvas.size.y / float(grid_size.y))
+	if has_selection and not selection_edges.is_empty():
+		var off := Vector2(move_offset) if is_moving_layer else Vector2.ZERO
+		var pts := PackedVector2Array()
+		pts.resize(selection_edges.size())
+		for i in range(selection_edges.size()):
+			pts[i] = (selection_edges[i] + off) * cell
+		pixel_canvas.draw_multiline(pts, SELECTION_OUTLINE_DARK, 3.0)
+		pixel_canvas.draw_multiline(pts, SELECTION_OUTLINE_LIGHT, 1.0)
+	if is_selecting:
+		if select_mode == "lasso" and lasso_points.size() >= 2:
+			var poly := PackedVector2Array()
+			for v in lasso_points:
+				poly.append(v * cell)
+			pixel_canvas.draw_polyline(poly, SELECTION_OUTLINE_DARK, 3.0)
+			pixel_canvas.draw_polyline(poly, SELECTION_OUTLINE_LIGHT, 1.0)
+			# Closing edge back to the start, also along pixel edges (faint).
+			var closing := PackedVector2Array([poly[poly.size() - 1]])
+			for p in _grid_edge_path(Vector2i(lasso_points[lasso_points.size() - 1]), Vector2i(lasso_points[0])):
+				closing.append(Vector2(p) * cell)
+			if closing.size() >= 2:
+				pixel_canvas.draw_polyline(closing, Color(SELECTION_OUTLINE_LIGHT, 0.5), 1.0)
+		elif select_mode != "lasso":
+			var a := Vector2(mini(select_start.x, select_current.x), mini(select_start.y, select_current.y))
+			var b := Vector2(maxi(select_start.x, select_current.x) + 1, maxi(select_start.y, select_current.y) + 1)
+			var r := Rect2(a * cell, (b - a) * cell)
+			pixel_canvas.draw_rect(r, SELECTION_OUTLINE_DARK, false, 3.0)
+			pixel_canvas.draw_rect(r, SELECTION_OUTLINE_LIGHT, false, 1.0)
+
+# --- DragButton as a MenuButton (items are set up in the Inspector) ---
+# The script only opens the MenuButton's list to the side and reacts to the chosen item.
+# Items are matched by their text: anything containing "lasso", "rect" or "magic".
+
+func _setup_drag_menu_button(mb: MenuButton) -> void:
+	var popup: PopupMenu = mb.get_popup()
+	if not popup.about_to_popup.is_connected(_on_drag_menu_about_to_popup):
+		popup.about_to_popup.connect(_on_drag_menu_about_to_popup)
+	if not popup.id_pressed.is_connected(_on_drag_menu_id_pressed):
+		popup.id_pressed.connect(_on_drag_menu_id_pressed)
+	if not popup.popup_hide.is_connected(_on_drag_menu_hidden):
+		popup.popup_hide.connect(_on_drag_menu_hidden)
+	# Start in Rectangle mode and show that item's icon on the button.
+	select_mode = "rectangle"
+	_sync_drag_menu_button()
+
+# Puts the selected mode's item icon on the DragButton and ticks that item.
+func _sync_drag_menu_button() -> void:
+	var mb := drag_button as MenuButton
+	if mb == null:
+		return
+	var popup: PopupMenu = mb.get_popup()
+	for i in range(popup.item_count):
+		var is_current: bool = _mode_from_item_text(popup.get_item_text(i)) == select_mode
+		popup.set_item_checked(i, is_current)
+		if is_current and popup.get_item_icon(i) != null:
+			mb.icon = popup.get_item_icon(i)
+	_update_drag_button_tooltip()
+
+func _on_drag_menu_about_to_popup() -> void:
+	var mb := drag_button as MenuButton
+	if mb == null:
+		return
+	_set_active_tool("move", true)
+	var popup: PopupMenu = mb.get_popup()
+	_sync_drag_menu_button()
+	# Open to the right of the button instead of below it.
+	# get_screen_position() gives the right coordinates for the popup (embedded or not);
+	# scale the width in case the UI is scaled.
+	var screen_pos: Vector2 = mb.get_screen_position()
+	var width: float = mb.size.x * mb.get_global_transform_with_canvas().get_scale().x
+	popup.position = Vector2i(int(screen_pos.x + width), int(screen_pos.y))
+
+func _on_drag_menu_id_pressed(id: int) -> void:
+	var mb := drag_button as MenuButton
+	if mb == null:
+		return
+	var popup: PopupMenu = mb.get_popup()
+	var mode: String = _mode_from_item_text(popup.get_item_text(popup.get_item_index(id)))
+	if mode == "":
+		return
+	if is_selecting:
+		is_selecting = false
+		lasso_points = PackedVector2Array()
+	select_mode = mode
+	_set_active_tool("move", true)
+	_sync_drag_menu_button()  # swap the button icon to the chosen item's icon
+
+# A MenuButton un-presses itself when its list closes; re-show it as the active tool.
+func _on_drag_menu_hidden() -> void:
+	if drag_button:
+		drag_button.call_deferred("set_pressed_no_signal", active_tool == "move")
+
+func _mode_from_item_text(text: String) -> String:
+	var t: String = text.to_lower()
+	if t.contains("lasso"):
+		return "lasso"
+	if t.contains("rect"):
+		return "rectangle"
+	if t.contains("magic"):
+		return "magic"
+	return ""
+
+func _update_drag_button_tooltip() -> void:
+	if drag_button:
+		var idx: int = SELECT_MODES.find(select_mode)
+		var suffix: String = " (click for modes)" if drag_button is MenuButton else ""
+		drag_button.tooltip_text = "Select: %s%s" % [SELECT_MODE_LABELS[maxi(idx, 0)], suffix]
 
 func _is_valid_pixel(coord: Vector2i) -> bool:
 	return coord.x >= 0 and coord.y >= 0 and coord.x < grid_size.x and coord.y < grid_size.y
@@ -2282,7 +2990,7 @@ func _set_active_tool(tool_name: String, pressed: bool) -> void:
 		return
 	if is_drawing_line:
 		_cancel_shape_drag()
-	_finish_move_drag()
+	_cancel_select_interaction()
 	active_tool = tool_name
 	if draw_button:
 		draw_button.set_pressed_no_signal(active_tool == "draw")
@@ -2341,20 +3049,27 @@ func _push_undo_snapshot() -> void:
 	while max_undo_steps > 0 and undo_stack.size() > max_undo_steps + 1:
 		undo_stack.pop_front()
 	redo_stack.clear()
+	_update_current_frame_thumb()
 
 func undo() -> void:
-	if undo_stack.size() <= 1:
+	if is_playing or undo_stack.size() <= 1:
 		return
+	_cancel_select_interaction()
+	_clear_selection()
 	var current_snapshot: Array[Dictionary] = undo_stack.pop_back()
 	redo_stack.append(current_snapshot)
 	_restore_layers_snapshot(undo_stack.back())
+	_update_current_frame_thumb()
 
 func redo() -> void:
-	if redo_stack.is_empty():
+	if is_playing or redo_stack.is_empty():
 		return
+	_cancel_select_interaction()
+	_clear_selection()
 	var next_snapshot: Array[Dictionary] = redo_stack.pop_back()
 	undo_stack.append(next_snapshot)
 	_restore_layers_snapshot(next_snapshot)
+	_update_current_frame_thumb()
 
 func _build_active_layer_export_image() -> Image:
 	if layers.is_empty():
@@ -2411,7 +3126,20 @@ func _on_export_layer_pressed() -> void:
 	else:
 		_save_png_to_path("user://%s" % _get_active_layer_download_filename())
 
+# Makes sure `path` ends in ".<ext>". Also repairs names like "drawingpng" that a FileDialog
+# produces when its filter is written without "*." (e.g. "png" instead of "*.png").
+func _ensure_extension(path: String, ext: String) -> String:
+	var lower: String = path.to_lower()
+	if lower.ends_with("." + ext):
+		return path
+	if lower.ends_with(ext) and path.length() > ext.length():
+		path = path.substr(0, path.length() - ext.length())
+	if path.ends_with("."):
+		path = path.substr(0, path.length() - 1)
+	return path + "." + ext
+
 func _save_png_to_path(path: String) -> void:
+	path = _ensure_extension(path, "png")
 	if export_target_mode == "layer":
 		var layer_img: Image = _build_active_layer_export_image()
 		if layer_img:
@@ -2467,9 +3195,9 @@ func _export_png_web() -> void:
 # }
 # ---------------------------------------------------------------------------
 
-func _build_project_data() -> Dictionary:
+func _layers_to_project_entries(layer_list: Array) -> Array:
 	var layer_entries: Array = []
-	for layer_data in layers:
+	for layer_data in layer_list:
 		var img: Image = layer_data.get("image") as Image
 		if img == null:
 			img = _create_blank_layer_image(grid_size)
@@ -2479,13 +3207,30 @@ func _build_project_data() -> Dictionary:
 			"opacity": clampf(float(layer_data.get("opacity", 1.0)), 0.0, 1.0),
 			"png": Marshalls.raw_to_base64(img.save_png_to_buffer())
 		})
+	return layer_entries
+
+func _build_project_data() -> Dictionary:
+	var frame_entries: Array = []
+	if frames.is_empty():
+		frame_entries.append({"active_layer": active_layer_index, "layers": _layers_to_project_entries(layers)})
+	else:
+		for i in range(frames.size()):
+			if i == current_frame:
+				frame_entries.append({"active_layer": active_layer_index, "layers": _layers_to_project_entries(layers)})
+			else:
+				frame_entries.append({
+					"active_layer": int(frames[i].get("active_layer", 0)),
+					"layers": _layers_to_project_entries(frames[i].get("layers", []))
+				})
 	return {
 		"format": PROJECT_FORMAT_ID,
 		"version": PROJECT_FORMAT_VERSION,
 		"width": grid_size.x,
 		"height": grid_size.y,
-		"active_layer": active_layer_index,
-		"layers": layer_entries
+		"fps": playback_fps,
+		"loop": playback_loop,
+		"current_frame": current_frame,
+		"frames": frame_entries
 	}
 
 func _build_project_text() -> String:
@@ -2500,9 +3245,17 @@ func _on_save_project_pressed() -> void:
 	_ensure_project_dialogs()
 	project_save_dialog.popup_centered_ratio(0.6)
 
+# Ctrl+S: save over the last .gddraw file used; the first time, ask where to save.
+func _quick_save_project() -> void:
+	if is_drawing_line:
+		_cancel_shape_drag()
+	if last_project_path != "" and not OS.has_feature("web"):
+		_save_project_to_path(last_project_path)
+	else:
+		_on_save_project_pressed()
+
 func _save_project_to_path(path: String) -> void:
-	if path.get_extension().to_lower() != PROJECT_FILE_EXTENSION:
-		path += "." + PROJECT_FILE_EXTENSION
+	path = _ensure_extension(path, PROJECT_FILE_EXTENSION)
 	var file := FileAccess.open(path, FileAccess.WRITE)
 	if file == null:
 		_show_info_message("Save Failed", "Could not write %s\n(error %d)" % [path, FileAccess.get_open_error()])
@@ -2847,12 +3600,91 @@ func _load_project_from_text(text: String) -> bool:
 		_show_info_message("Open Failed", "Invalid canvas size in file.")
 		return false
 
-	var raw_layers: Variant = data.get("layers", [])
-	if typeof(raw_layers) != TYPE_ARRAY or (raw_layers as Array).is_empty():
-		_show_info_message("Open Failed", "The file contains no layers.")
+	# Version 2 has "frames": [{active_layer, layers}]; version 1 has one "layers" list.
+	var raw_frames: Array = []
+	if typeof(data.get("frames")) == TYPE_ARRAY:
+		for rf in data["frames"]:
+			if typeof(rf) == TYPE_DICTIONARY:
+				raw_frames.append(rf)
+	else:
+		raw_frames.append({"active_layer": data.get("active_layer", 0), "layers": data.get("layers", [])})
+
+	var frame_snaps: Array = []
+	var frame_active: Array[int] = []
+	for rf in raw_frames:
+		var fsnap: Array[Dictionary] = _parse_project_layers(rf.get("layers", []), size)
+		if fsnap.is_empty():
+			continue
+		frame_snaps.append(fsnap)
+		frame_active.append(clampi(int(rf.get("active_layer", 0)), 0, fsnap.size() - 1))
+	if frame_snaps.is_empty():
+		_show_info_message("Open Failed", "The file contains no readable layers.")
 		return false
 
+	# Reset any in-progress interaction.
+	_stop_playback()
+	_cancel_import_placement()
+	view_zoom = 1.0
+	view_pan = Vector2.ZERO
+	is_moving_layer = false
+	move_float = null
+	move_base = null
+	move_offset = Vector2i.ZERO
+	_clear_selection()
+	if is_drawing_line:
+		_cancel_shape_drag()
+	is_drawing = false
+	is_temp_erasing = false
+	last_pixel = Vector2i(-1, -1)
+
+	# Rebuild size-dependent buffers (mirrors resize_canvas / _init_canvas).
+	grid_size = size
+	image = _create_blank_layer_image(grid_size)
+	canvas_texture = ImageTexture.create_from_image(image)
+	preview_image = _create_blank_layer_image(grid_size)
+	preview_texture = ImageTexture.create_from_image(preview_image)
+	if preview_canvas:
+		preview_canvas.texture = preview_texture
+		preview_canvas.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+
+	# Every frame gets a fresh history holding just its loaded state.
+	frames.clear()
+	for i in range(frame_snaps.size()):
+		var u: Array[Array] = []
+		var r: Array[Array] = []
+		frames.append(_make_frame_entry(frame_snaps[i], u, r, frame_active[i]))
+	undo_stack = []
+	redo_stack = []
+	frames[0]["undo"] = undo_stack
+	frames[0]["redo"] = redo_stack
+	current_frame = 0
+	var start_frame: int = clampi(int(data.get("current_frame", 0)), 0, frames.size() - 1)
+	_load_frame(0)
+	if start_frame != 0:
+		_store_current_frame()
+		_load_frame(start_frame)
+
+	playback_fps = maxf(1.0, float(data.get("fps", playback_fps)))
+	playback_loop = bool(data.get("loop", playback_loop))
+	if fps_spinbox:
+		fps_spinbox.set_value_no_signal(playback_fps)
+	if loop_button:
+		loop_button.set_pressed_no_signal(playback_loop)
+
+	_update_canvas_aspect_ratio()
+	_rebuild_checkerboard()
+	_apply_auto_grid_scale()
+	_sync_resize_inputs()
+	_sync_resize_mode_option()
+	_rebuild_frames_ui()
+	if grid_overlay:
+		grid_overlay.queue_redraw()
+	return true
+
+func _parse_project_layers(raw_layers: Variant, size: Vector2i) -> Array[Dictionary]:
 	var snap: Array[Dictionary] = []
+	if typeof(raw_layers) != TYPE_ARRAY:
+		return snap
 	for raw_entry in raw_layers:
 		if typeof(raw_entry) != TYPE_DICTIONARY:
 			continue
@@ -2872,46 +3704,7 @@ func _load_project_from_text(text: String) -> bool:
 			"opacity": clampf(float(entry.get("opacity", 1.0)), 0.0, 1.0),
 			"image": layer_img
 		})
-	if snap.is_empty():
-		_show_info_message("Open Failed", "The file contains no readable layers.")
-		return false
-
-	# Reset any in-progress interaction.
-	_cancel_import_placement()
-	view_zoom = 1.0
-	view_pan = Vector2.ZERO
-	is_moving_layer = false
-	move_source = null
-	if is_drawing_line:
-		_cancel_shape_drag()
-	is_drawing = false
-	is_temp_erasing = false
-	last_pixel = Vector2i(-1, -1)
-
-	# Rebuild size-dependent buffers (mirrors resize_canvas / _init_canvas).
-	grid_size = size
-	image = _create_blank_layer_image(grid_size)
-	canvas_texture = ImageTexture.create_from_image(image)
-	preview_image = _create_blank_layer_image(grid_size)
-	preview_texture = ImageTexture.create_from_image(preview_image)
-	if preview_canvas:
-		preview_canvas.texture = preview_texture
-		preview_canvas.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-
-	active_layer_index = clampi(int(data.get("active_layer", 0)), 0, snap.size() - 1)
-	_restore_layers_snapshot(snap)
-
-	undo_stack.clear()
-	redo_stack.clear()
-	_push_undo_snapshot()
-	_update_canvas_aspect_ratio()
-	_rebuild_checkerboard()
-	_apply_auto_grid_scale()
-	_sync_resize_inputs()
-	_sync_resize_mode_option()
-	if grid_overlay:
-		grid_overlay.queue_redraw()
-	return true
+	return snap
 
 func _ensure_project_dialogs() -> void:
 	var filter: String = "*.%s ; Drawing Project" % PROJECT_FILE_EXTENSION
@@ -2971,3 +3764,796 @@ func _show_info_message(title_text: String, message: String) -> void:
 	info_dialog.title = title_text
 	info_dialog.dialog_text = message
 	info_dialog.popup_centered()
+
+# ---------------------------------------------------------------------------
+# Frames (animation)
+#
+# The current frame's data lives in `layers`, `undo_stack`, `redo_stack` and
+# `active_layer_index`, so every tool keeps working unchanged. Other frames are
+# stored in `frames` as layer snapshots; switching frames swaps them in and out.
+# Each frame keeps its own undo/redo history.
+#
+# Frames-panel nodes are found by name anywhere in the scene (all optional):
+#   FramesList (any Container), AddFrameButton, DuplicateFrameButton,
+#   RemoveFrameButton, MoveFrameLeftButton / MoveFrameUpButton,
+#   MoveFrameRightButton / MoveFrameDownButton, PrevFrameButton, NextFrameButton,
+#   PlayButton, FpsSpinBox, LoopButton / LoopCheckBox, OnionSkinButton, FrameLabel
+# ---------------------------------------------------------------------------
+
+func _find_named(names: Array[String]) -> Node:
+	for n in names:
+		var found: Node = find_child(n, true, false)
+		if found != null:
+			return found
+	return null
+
+func _bind_frames_menu() -> void:
+	frames_list_container = _find_named(["FramesList", "FrameList"]) as Container
+	add_frame_button = _find_named(["AddFrameButton"]) as BaseButton
+	duplicate_frame_button = _find_named(["DuplicateFrameButton"]) as BaseButton
+	remove_frame_button = _find_named(["RemoveFrameButton"]) as BaseButton
+	move_frame_back_button = _find_named(["MoveFrameLeftButton", "MoveFrameUpButton"]) as BaseButton
+	move_frame_forward_button = _find_named(["MoveFrameRightButton", "MoveFrameDownButton"]) as BaseButton
+	prev_frame_button = _find_named(["PrevFrameButton", "PreviousFrameButton"]) as BaseButton
+	next_frame_button = _find_named(["NextFrameButton"]) as BaseButton
+	play_button = _find_named(["PlayButton"]) as BaseButton
+	fps_spinbox = _find_named(["FpsSpinBox", "FPSSpinBox"]) as SpinBox
+	loop_button = _find_named(["LoopButton", "LoopCheckBox"]) as BaseButton
+	onion_skin_button = _find_named(["OnionSkinButton", "OnionButton"]) as BaseButton
+	frame_label = _find_named(["FrameLabel"]) as Label
+	if frames_list_container == null:
+		push_warning("Frames: no Container named 'FramesList' found, so no frame thumbnails will show.")
+	else:
+		# A ScrollContainer collapses to 0 height unless it expands, which hides the thumbnails.
+		var scroll := frames_list_container.get_parent() as ScrollContainer
+		# Inside a ScrollContainer, a vertical list only gets the full width if it has Expand.
+		if scroll != null and frames_list_container is VBoxContainer:
+			frames_list_container.size_flags_horizontal |= Control.SIZE_EXPAND | Control.SIZE_FILL
+		if scroll != null and scroll.custom_minimum_size.y < frame_thumb_size.y \
+				and (scroll.size_flags_vertical & Control.SIZE_EXPAND) == 0:
+			scroll.custom_minimum_size.y = frame_thumb_size.y + 8.0
+			push_warning("Frames: '%s' had no height; set its Vertical size flags to Expand + Fill." % scroll.name)
+
+	_connect_pressed(add_frame_button, _on_add_frame_pressed)
+	_connect_pressed(duplicate_frame_button, _on_duplicate_frame_pressed)
+	_connect_pressed(remove_frame_button, _on_remove_frame_pressed)
+	_connect_pressed(move_frame_back_button, _move_current_frame.bind(-1))
+	_connect_pressed(move_frame_forward_button, _move_current_frame.bind(1))
+	_connect_pressed(prev_frame_button, _step_frame.bind(-1))
+	_connect_pressed(next_frame_button, _step_frame.bind(1))
+	_connect_pressed(_find_named(["SkipToStartButton", "FirstFrameButton"]) as BaseButton, _skip_to_start)
+	_connect_pressed(_find_named(["SkipToEndButton", "LastFrameButton"]) as BaseButton, _skip_to_end)
+	if play_button:
+		play_button.toggle_mode = true
+		play_button.focus_mode = Control.FOCUS_NONE
+		if not play_button.toggled.is_connected(_on_play_toggled):
+			play_button.toggled.connect(_on_play_toggled)
+	if fps_spinbox:
+		if fps_spinbox.min_value < 1.0:
+			fps_spinbox.min_value = 1.0
+		if fps_spinbox.max_value < 2.0:
+			fps_spinbox.max_value = 60.0
+		if fps_spinbox.value < 1.0:
+			fps_spinbox.set_value_no_signal(float(playback_fps))
+		playback_fps = fps_spinbox.value
+		if not fps_spinbox.value_changed.is_connected(_on_fps_changed):
+			fps_spinbox.value_changed.connect(_on_fps_changed)
+	if loop_button:
+		loop_button.toggle_mode = true
+		playback_loop = loop_button.button_pressed
+		if not loop_button.toggled.is_connected(_on_loop_toggled):
+			loop_button.toggled.connect(_on_loop_toggled)
+	if onion_skin_button:
+		onion_skin_button.toggle_mode = true
+		onion_skin_enabled = onion_skin_button.button_pressed
+		if not onion_skin_button.toggled.is_connected(_on_onion_skin_toggled):
+			onion_skin_button.toggled.connect(_on_onion_skin_toggled)
+
+func _connect_pressed(btn: BaseButton, cb: Callable) -> void:
+	if btn == null:
+		return
+	btn.focus_mode = Control.FOCUS_NONE
+	if not btn.pressed.is_connected(cb):
+		btn.pressed.connect(cb)
+
+func _ensure_frame_overlays() -> void:
+	if canvas_layers_root == null:
+		return
+	if onion_rect == null:
+		onion_rect = _make_canvas_overlay("OnionSkinCanvas")
+		onion_rect.modulate = onion_skin_tint
+		onion_rect.visible = false
+	if playback_rect == null:
+		playback_rect = _make_canvas_overlay("PlaybackCanvas")
+		playback_rect.visible = false
+
+func _make_canvas_overlay(node_name: String) -> TextureRect:
+	var r := TextureRect.new()
+	r.name = node_name
+	r.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	r.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	r.stretch_mode = TextureRect.STRETCH_SCALE
+	r.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	canvas_layers_root.add_child(r)
+	return r
+
+# Called once from _ready (after the first undo snapshot) and after loading a v1 file.
+func _init_frames() -> void:
+	frames.clear()
+	frames.append(_make_frame_entry([], undo_stack, redo_stack, active_layer_index))
+	current_frame = 0
+	_ensure_frame_overlays()
+	_sync_layer_visual_order()
+	_update_current_frame_thumb()
+	_rebuild_frames_ui()
+
+func _make_frame_entry(snap: Array, undo_list: Array[Array], redo_list: Array[Array], active_layer: int) -> Dictionary:
+	return {
+		"layers": snap,
+		"undo": undo_list,
+		"redo": redo_list,
+		"active_layer": active_layer,
+		"thumb": ImageTexture.create_from_image(_composite_snapshot(snap) if not snap.is_empty() else _create_blank_layer_image(grid_size))
+	}
+
+# Copies the live data of the current frame into `frames`.
+func _store_current_frame() -> void:
+	if frames.is_empty():
+		return
+	var f: Dictionary = frames[current_frame]
+	f["layers"] = _clone_layers_snapshot()
+	f["undo"] = undo_stack
+	f["redo"] = redo_stack
+	f["active_layer"] = active_layer_index
+
+# Makes frame `idx` the live one (assumes the current frame was stored first).
+func _load_frame(idx: int) -> void:
+	current_frame = clampi(idx, 0, frames.size() - 1)
+	var f: Dictionary = frames[current_frame]
+	active_layer_index = int(f.get("active_layer", 0))
+	var snap: Array[Dictionary] = []
+	for entry in f.get("layers", []):
+		snap.append(entry)
+	_restore_layers_snapshot(snap)
+	undo_stack = f["undo"]
+	redo_stack = f["redo"]
+	f["layers"] = []  # live copy is in `layers` now
+	if undo_stack.is_empty():
+		_push_undo_snapshot()
+	_update_current_frame_thumb()
+
+func _reset_interactions_for_frame_change() -> void:
+	_cancel_import_placement()
+	if is_drawing_line:
+		_cancel_shape_drag()
+	_cancel_select_interaction()
+	_clear_selection()
+	is_drawing = false
+	is_temp_erasing = false
+	last_pixel = Vector2i(-1, -1)
+
+func _select_frame(idx: int) -> void:
+	if frames.is_empty() or idx < 0 or idx >= frames.size():
+		return
+	if is_playing:
+		_stop_playback()
+	if idx == current_frame:
+		_rebuild_frames_ui()
+		return
+	_reset_interactions_for_frame_change()
+	_store_current_frame()
+	_load_frame(idx)
+	_rebuild_frames_ui()
+
+func _skip_to_start() -> void:
+	_select_frame(0)
+
+func _skip_to_end() -> void:
+	_select_frame(frames.size() - 1)
+
+func _step_frame(delta: int) -> void:
+	if frames.size() <= 1:
+		return
+	_select_frame(posmod(current_frame + delta, frames.size()))
+
+# New frame: same layer names/visibility/opacity as the current frame, blank pixels.
+func _on_add_frame_pressed() -> void:
+	var snap: Array[Dictionary] = []
+	for layer_data in layers:
+		snap.append({
+			"name": String(layer_data.get("name", "Layer")),
+			"visible": bool(layer_data.get("visible", true)),
+			"opacity": clampf(float(layer_data.get("opacity", 1.0)), 0.0, 1.0),
+			"image": _create_blank_layer_image(grid_size)
+		})
+	_insert_frame_after_current(snap)
+
+func _on_duplicate_frame_pressed() -> void:
+	_insert_frame_after_current(_clone_layers_snapshot())
+
+func _insert_frame_after_current(snap: Array[Dictionary]) -> void:
+	if is_playing:
+		_stop_playback()
+	_reset_interactions_for_frame_change()
+	_store_current_frame()
+	var u: Array[Array] = []
+	var r: Array[Array] = []
+	frames.insert(current_frame + 1, _make_frame_entry(snap, u, r, active_layer_index))
+	_load_frame(current_frame + 1)
+	_rebuild_frames_ui()
+
+func _on_remove_frame_pressed() -> void:
+	if frames.size() <= 1:
+		return
+	pending_remove_frame_index = current_frame
+	_show_confirm_warning(
+		"remove_frame",
+		"Confirm Remove Frame",
+		"Remove frame %d? This cannot be undone." % (current_frame + 1)
+	)
+
+func _perform_remove_frame(idx: int) -> void:
+	if frames.size() <= 1 or idx < 0 or idx >= frames.size():
+		return
+	if is_playing:
+		_stop_playback()
+	_reset_interactions_for_frame_change()
+	if idx != current_frame:
+		_store_current_frame()
+		frames.remove_at(idx)
+		if idx < current_frame:
+			current_frame -= 1
+		_rebuild_frames_ui()
+		return
+	frames.remove_at(idx)
+	_load_frame(mini(idx, frames.size() - 1))
+	_rebuild_frames_ui()
+
+func _move_current_frame(delta: int) -> void:
+	var target: int = current_frame + delta
+	if target < 0 or target >= frames.size():
+		return
+	if is_playing:
+		_stop_playback()
+	var f: Dictionary = frames[current_frame]
+	frames.remove_at(current_frame)
+	frames.insert(target, f)
+	current_frame = target
+	_rebuild_frames_ui()
+
+func _update_current_frame_thumb() -> void:
+	if frames.is_empty() or image == null:
+		return
+	var tex := frames[current_frame].get("thumb") as ImageTexture
+	if tex == null:
+		frames[current_frame]["thumb"] = ImageTexture.create_from_image(image)
+	else:
+		tex.set_image(image)
+
+# Flattens a stored layer snapshot (index 0 = top layer) into one image.
+func _composite_snapshot(snap: Array) -> Image:
+	var out: Image = _create_blank_layer_image(grid_size)
+	for i in range(snap.size() - 1, -1, -1):
+		var entry: Dictionary = snap[i]
+		if not bool(entry.get("visible", true)):
+			continue
+		var op: float = clampf(float(entry.get("opacity", 1.0)), 0.0, 1.0)
+		var img := entry.get("image") as Image
+		if op <= 0.0 or img == null or img.get_size() != grid_size:
+			continue
+		if not is_equal_approx(op, 1.0):
+			img = img.duplicate()
+			for y in range(grid_size.y):
+				for x in range(grid_size.x):
+					var c: Color = img.get_pixel(x, y)
+					if c.a > 0.0:
+						c.a *= op
+						img.set_pixel(x, y, c)
+		out.blend_rect(img, Rect2i(Vector2i.ZERO, grid_size), Vector2i.ZERO)
+	return out
+
+# Flattened image of any frame (the current one comes from the live composite).
+func _frame_composite(idx: int) -> Image:
+	if idx == current_frame:
+		return image.duplicate()
+	return _composite_snapshot(frames[idx].get("layers", []))
+
+func _refresh_onion_skin() -> void:
+	if onion_rect == null:
+		return
+	if not onion_skin_enabled or is_playing or current_frame <= 0 or frames.size() <= 1:
+		onion_rect.visible = false
+		return
+	onion_rect.texture = ImageTexture.create_from_image(_frame_composite(current_frame - 1))
+	onion_rect.modulate = onion_skin_tint
+	onion_rect.visible = true
+
+func _rebuild_frames_ui() -> void:
+	if frame_label:
+		frame_label.text = "Frame %d / %d" % [current_frame + 1, frames.size()]
+	if remove_frame_button:
+		remove_frame_button.disabled = frames.size() <= 1
+	if move_frame_back_button:
+		move_frame_back_button.disabled = current_frame <= 0
+	if move_frame_forward_button:
+		move_frame_forward_button.disabled = current_frame >= frames.size() - 1
+	_refresh_onion_skin()
+	if frames_list_container == null:
+		return
+	for child in frames_list_container.get_children():
+		child.queue_free()
+	frame_buttons.clear()
+	for i in range(frames.size()):
+		var btn := Button.new()
+		btn.custom_minimum_size = frame_thumb_size
+		btn.toggle_mode = true
+		btn.focus_mode = Control.FOCUS_NONE
+		btn.button_pressed = (i == current_frame)
+		btn.tooltip_text = "Frame %d" % (i + 1)
+		btn.pressed.connect(_select_frame.bind(i))
+		frames_list_container.add_child(btn)
+		frame_buttons.append(btn)
+
+		var thumb := TextureRect.new()
+		thumb.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		thumb.offset_left = 3
+		thumb.offset_top = 3
+		thumb.offset_right = -3
+		thumb.offset_bottom = -3
+		thumb.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		thumb.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		thumb.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		thumb.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var tex := frames[i].get("thumb") as ImageTexture
+		if i != current_frame and (tex == null or tex.get_size() != Vector2(grid_size)):
+			tex = ImageTexture.create_from_image(_frame_composite(i))
+			frames[i]["thumb"] = tex
+		thumb.texture = tex
+		btn.add_child(thumb)
+
+		var num := Label.new()
+		num.text = str(i + 1)
+		num.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		num.add_theme_font_size_override("font_size", 14)
+		num.position = Vector2(5, 2)
+		btn.add_child(num)
+
+	if not frames_list_container.resized.is_connected(_fit_frame_thumbs):
+		frames_list_container.resized.connect(_fit_frame_thumbs)
+	_fit_frame_thumbs()
+
+# Vertical list: thumbnails fill the list's width, with the canvas's aspect ratio.
+# Other containers (HBox, Grid, Flow): fixed frame_thumb_size.
+func _fit_frame_thumbs() -> void:
+	if frames_list_container == null:
+		return
+	var thumb_size: Vector2 = frame_thumb_size
+	if frames_list_container is VBoxContainer:
+		var w: float = maxf(frame_thumb_size.x, frames_list_container.size.x)
+		if frame_thumb_max_width > 0.0:
+			w = minf(w, maxf(frame_thumb_max_width, frame_thumb_size.x))
+		var aspect: float = float(grid_size.y) / float(maxi(1, grid_size.x))
+		thumb_size = Vector2(w, roundf(w * aspect))
+	for btn in frame_buttons:
+		if is_instance_valid(btn) and btn.custom_minimum_size != thumb_size:
+			btn.custom_minimum_size = thumb_size
+
+# --- Playback ---
+
+func _on_play_toggled(pressed: bool) -> void:
+	if pressed:
+		_start_playback()
+	else:
+		_stop_playback()
+
+func _toggle_playback() -> void:
+	if is_playing:
+		_stop_playback()
+	else:
+		_start_playback()
+
+func _start_playback() -> void:
+	if is_playing or frames.size() <= 1 or playback_rect == null:
+		if play_button:
+			play_button.set_pressed_no_signal(false)
+		return
+	_reset_interactions_for_frame_change()
+	_clear_line_preview()
+	playback_textures.clear()
+	for i in range(frames.size()):
+		playback_textures.append(ImageTexture.create_from_image(_frame_composite(i)))
+	is_playing = true
+	playback_index = current_frame
+	playback_time = 0.0
+	for entry in layers:
+		var rect_node := entry.get("rect") as TextureRect
+		if rect_node != null and is_instance_valid(rect_node):
+			rect_node.visible = false
+	if onion_rect:
+		onion_rect.visible = false
+	playback_rect.texture = playback_textures[playback_index]
+	playback_rect.visible = true
+	_show_playback_index()
+	if play_button:
+		play_button.set_pressed_no_signal(true)
+
+func _stop_playback() -> void:
+	if not is_playing:
+		if play_button:
+			play_button.set_pressed_no_signal(false)
+		return
+	is_playing = false
+	playback_textures.clear()
+	if playback_rect:
+		playback_rect.visible = false
+		playback_rect.texture = null
+	_sync_layer_visual_order()  # shows the layer rects again
+	if play_button:
+		play_button.set_pressed_no_signal(false)
+	_rebuild_frames_ui()
+
+func _process(delta: float) -> void:
+	if not is_playing:
+		return
+	playback_time += delta
+	var frame_time: float = 1.0 / maxf(1.0, playback_fps)
+	while playback_time >= frame_time:
+		playback_time -= frame_time
+		var next_idx: int = playback_index + 1
+		if next_idx >= playback_textures.size():
+			if not playback_loop:
+				_stop_playback()
+				return
+			next_idx = 0
+		playback_index = next_idx
+	playback_rect.texture = playback_textures[playback_index]
+	_show_playback_index()
+
+func _show_playback_index() -> void:
+	if frame_label:
+		frame_label.text = "Frame %d / %d" % [playback_index + 1, frames.size()]
+	for i in range(frame_buttons.size()):
+		frame_buttons[i].set_pressed_no_signal(i == playback_index)
+
+func _on_fps_changed(value: float) -> void:
+	playback_fps = maxf(1.0, value)
+
+func _on_loop_toggled(pressed: bool) -> void:
+	playback_loop = pressed
+
+func _on_onion_skin_toggled(pressed: bool) -> void:
+	onion_skin_enabled = pressed
+	_refresh_onion_skin()
+
+# --- Canvas resize: frames other than the current one ---
+
+func _resize_stored_frames(src_rect: Rect2i, dst_pos: Vector2i) -> void:
+	for i in range(frames.size()):
+		if i == current_frame:
+			continue
+		var f: Dictionary = frames[i]
+		var snap: Array = f.get("layers", [])
+		for entry in snap:
+			var old_img := entry.get("image") as Image
+			var new_img: Image = _create_blank_layer_image(grid_size)
+			if old_img != null and src_rect.size.x > 0 and src_rect.size.y > 0:
+				new_img.blit_rect(old_img, src_rect, dst_pos)
+			entry["image"] = new_img
+		# Old history no longer matches the canvas size.
+		var u: Array[Array] = []
+		var r: Array[Array] = []
+		var base: Array[Dictionary] = []
+		for entry in snap:
+			var e: Dictionary = entry.duplicate()
+			e["image"] = (entry["image"] as Image).duplicate()
+			base.append(e)
+		u.append(base)
+		f["undo"] = u
+		f["redo"] = r
+		f["thumb"] = ImageTexture.create_from_image(_composite_snapshot(snap))
+
+# ---------------------------------------------------------------------------
+# Animated GIF export
+#
+# Scene nodes (found by name, all optional):
+#   ExportGifButton  - starts the export
+#   SaveGifDialog    - FileDialog used on desktop (created in code if missing)
+#   GifScaleSpinBox  - pixel scale for the GIF (otherwise gif_export_scale is used)
+#
+# Uses the frames' FPS and Loop settings. Pixels with alpha < 50% become transparent;
+# GIF has no partial transparency. Up to 255 colours; more are reduced automatically.
+# ---------------------------------------------------------------------------
+
+func _bind_gif_export() -> void:
+	export_gif_button = _find_named(["ExportGifButton", "ExportGIFButton"]) as BaseButton
+	gif_scale_spinbox = _find_named(["GifScaleSpinBox", "GIFScaleSpinBox"]) as SpinBox
+	_connect_pressed(export_gif_button, _on_export_gif_pressed)
+	if gif_scale_spinbox:
+		if gif_scale_spinbox.min_value < 1.0:
+			gif_scale_spinbox.min_value = 1.0
+		if gif_scale_spinbox.value < 1.0:
+			gif_scale_spinbox.set_value_no_signal(float(gif_export_scale))
+
+func _on_export_gif_pressed() -> void:
+	if is_drawing_line:
+		_cancel_shape_drag()
+	if is_playing:
+		_stop_playback()
+	if OS.has_feature("web"):
+		var bytes: PackedByteArray = _build_gif_bytes()
+		if not bytes.is_empty():
+			_download_bytes_web(bytes, "animation.gif", "image/gif")
+		return
+	if gif_save_dialog == null:
+		gif_save_dialog = _find_or_create_file_dialog(["SaveGifDialog", "SaveGIFDialog", "ExportGifDialog"], "SaveGifDialog")
+		gif_save_dialog.title = "Export GIF"
+		gif_save_dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+		gif_save_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		gif_save_dialog.filters = PackedStringArray(["*.gif ; GIF Animation"])
+		gif_save_dialog.current_file = "animation.gif"
+		_connect_dialog_only_to(gif_save_dialog, _save_gif_to_path)
+	gif_save_dialog.popup_centered_ratio(0.6)
+
+func _save_gif_to_path(path: String) -> void:
+	path = _ensure_extension(path, "gif")
+	var bytes: PackedByteArray = _build_gif_bytes()
+	if bytes.is_empty():
+		return
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		_show_info_message("Export Failed", "Could not write %s" % path)
+		return
+	f.store_buffer(bytes)
+	f.close()
+
+func _gif_scale() -> int:
+	if gif_scale_spinbox:
+		return maxi(1, int(gif_scale_spinbox.value))
+	return maxi(1, gif_export_scale)
+
+func _build_gif_bytes() -> PackedByteArray:
+	# Flattened frames (the live frame comes from the current composite).
+	_composite_layers_to_image()
+	var frame_images: Array[Image] = []
+	var count: int = maxi(1, frames.size())
+	for i in range(count):
+		var img: Image = image.duplicate() if frames.is_empty() else _frame_composite(i)
+		img.convert(Image.FORMAT_RGBA8)
+		frame_images.append(img)
+	var px_scale: int = _gif_scale()
+	var w: int = grid_size.x * px_scale
+	var h: int = grid_size.y * px_scale
+	if w > 65535 or h > 65535:
+		_show_info_message("Export Failed", "GIF is too large; lower the scale.")
+		return PackedByteArray()
+
+	# Palette: index 0 = transparent, then up to 255 colours. If there are more,
+	# drop low colour bits until they fit.
+	var mask: int = 0xFF
+	var palette: Array[int] = []
+	var lookup: Dictionary = {}
+	while true:
+		palette.clear()
+		lookup.clear()
+		var ok: bool = true
+		for img in frame_images:
+			var data: PackedByteArray = img.get_data()
+			for p in range(0, data.size(), 4):
+				if data[p + 3] < 128:
+					continue
+				var key: int = ((data[p] & mask) << 16) | ((data[p + 1] & mask) << 8) | (data[p + 2] & mask)
+				if not lookup.has(key):
+					if palette.size() >= 255:
+						ok = false
+						break
+					lookup[key] = palette.size() + 1
+					palette.append(key)
+			if not ok:
+				break
+		if ok:
+			break
+		mask = (mask << 1) & 0xFF
+
+	var table_bits: int = 1
+	while (1 << table_bits) < palette.size() + 1:
+		table_bits += 1
+	var table_len: int = 1 << table_bits
+	var half_step: int = ((~mask) & 0xFF) >> 1  # centre of each reduced colour bucket
+
+	var out := PackedByteArray()
+	out.append_array("GIF89a".to_ascii_buffer())
+	_gif_u16(out, w)
+	_gif_u16(out, h)
+	out.append(0xF0 | (table_bits - 1))  # global colour table, 8-bit colour resolution
+	out.append(0)  # background colour index
+	out.append(0)  # pixel aspect ratio
+	for i in range(table_len):
+		var c: int = palette[i - 1] if i >= 1 and i <= palette.size() else 0
+		out.append(mini(255, ((c >> 16) & 0xFF) + (half_step if mask != 0xFF else 0)))
+		out.append(mini(255, ((c >> 8) & 0xFF) + (half_step if mask != 0xFF else 0)))
+		out.append(mini(255, (c & 0xFF) + (half_step if mask != 0xFF else 0)))
+
+	if playback_loop:
+		# NETSCAPE2.0 extension: loop forever.
+		out.append_array(PackedByteArray([0x21, 0xFF, 0x0B]))
+		out.append_array("NETSCAPE2.0".to_ascii_buffer())
+		out.append_array(PackedByteArray([0x03, 0x01, 0x00, 0x00, 0x00]))
+
+	var delay_cs: int = maxi(2, int(round(100.0 / maxf(1.0, playback_fps))))
+	var min_code_size: int = maxi(2, table_bits)
+	for img in frame_images:
+		# Graphic control: clear to transparent before the next frame, index 0 transparent.
+		out.append_array(PackedByteArray([0x21, 0xF9, 0x04, 0x09]))
+		_gif_u16(out, delay_cs)
+		out.append(0)  # transparent colour index
+		out.append(0)
+		# Image descriptor: full canvas, no local colour table.
+		out.append(0x2C)
+		_gif_u16(out, 0)
+		_gif_u16(out, 0)
+		_gif_u16(out, w)
+		_gif_u16(out, h)
+		out.append(0)
+		out.append(min_code_size)
+		var indices: PackedByteArray = _gif_indices(img, lookup, mask, px_scale)
+		var lzw: PackedByteArray = _gif_lzw(indices, min_code_size)
+		for start in range(0, lzw.size(), 255):
+			var n: int = mini(255, lzw.size() - start)
+			out.append(n)
+			out.append_array(lzw.slice(start, start + n))
+		out.append(0)
+	out.append(0x3B)
+	return out
+
+func _gif_u16(out: PackedByteArray, v: int) -> void:
+	out.append(v & 0xFF)
+	out.append((v >> 8) & 0xFF)
+
+# Palette index per output pixel (scaled up by `px_scale`, nearest neighbour).
+func _gif_indices(img: Image, lookup: Dictionary, mask: int, px_scale: int) -> PackedByteArray:
+	var sw: int = img.get_width()
+	var sh: int = img.get_height()
+	var data: PackedByteArray = img.get_data()
+	var row := PackedByteArray()
+	row.resize(sw * px_scale)
+	var out := PackedByteArray()
+	for y in range(sh):
+		for x in range(sw):
+			var p: int = (y * sw + x) * 4
+			var idx: int = 0
+			if data[p + 3] >= 128:
+				idx = int(lookup.get(((data[p] & mask) << 16) | ((data[p + 1] & mask) << 8) | (data[p + 2] & mask), 0))
+			for s in range(px_scale):
+				row[x * px_scale + s] = idx
+		for s in range(px_scale):
+			out.append_array(row)
+	return out
+
+# GIF variable-length LZW, bits packed least-significant first.
+func _gif_lzw(indices: PackedByteArray, min_code_size: int) -> PackedByteArray:
+	var out := PackedByteArray()
+	var clear_code: int = 1 << min_code_size
+	var eoi_code: int = clear_code + 1
+	var next_code: int = eoi_code + 1
+	var code_size: int = min_code_size + 1
+	var table: Dictionary = {}
+	var bit_buf: int = 0
+	var bit_count: int = 0
+
+	# emit clear
+	bit_buf |= clear_code << bit_count
+	bit_count += code_size
+	while bit_count >= 8:
+		out.append(bit_buf & 0xFF)
+		bit_buf >>= 8
+		bit_count -= 8
+
+	if indices.is_empty():
+		indices = PackedByteArray([0])
+	var prefix: int = indices[0]
+	for i in range(1, indices.size()):
+		var k: int = indices[i]
+		var key: int = (prefix << 8) | k
+		if table.has(key):
+			prefix = table[key]
+			continue
+		bit_buf |= prefix << bit_count
+		bit_count += code_size
+		while bit_count >= 8:
+			out.append(bit_buf & 0xFF)
+			bit_buf >>= 8
+			bit_count -= 8
+		if next_code == 4096:
+			bit_buf |= clear_code << bit_count
+			bit_count += code_size
+			while bit_count >= 8:
+				out.append(bit_buf & 0xFF)
+				bit_buf >>= 8
+				bit_count -= 8
+			table.clear()
+			next_code = eoi_code + 1
+			code_size = min_code_size + 1
+		else:
+			if next_code >= (1 << code_size):
+				code_size += 1
+			table[key] = next_code
+			next_code += 1
+		prefix = k
+
+	bit_buf |= prefix << bit_count
+	bit_count += code_size
+	while bit_count >= 8:
+		out.append(bit_buf & 0xFF)
+		bit_buf >>= 8
+		bit_count -= 8
+	bit_buf |= eoi_code << bit_count
+	bit_count += code_size
+	while bit_count > 0:
+		out.append(bit_buf & 0xFF)
+		bit_buf >>= 8
+		bit_count -= 8
+	return out
+
+# ---------------------------------------------------------------------------
+# Hover tooltips
+#
+# Any button whose Tooltip Text is empty in the Inspector gets one made from its
+# name ("AddFrameButton" -> "Add Frame") plus its shortcut key, e.g. "Draw (B)".
+# Text typed into Tooltip Text in the Inspector is always kept as-is.
+# ---------------------------------------------------------------------------
+
+func _setup_auto_tooltips() -> void:
+	var shortcuts: Dictionary = {
+		draw_button: _key_name(shortcut_draw),
+		eraser_button: _key_name(shortcut_eraser),
+		eyedropper_button: _key_name(shortcut_eyedropper),
+		line_button: _key_name(shortcut_line),
+		rectangle_button: _key_name(shortcut_rectangle),
+		circle_button: _key_name(shortcut_circle),
+		drag_button: _key_name(shortcut_drag),
+		paint_button: _key_name(shortcut_fill),
+		grid_toggle: _key_name(shortcut_toggle_grid),
+		undo_button: "Ctrl+" + _key_name(shortcut_undo),
+		redo_button: "Ctrl+" + _key_name(shortcut_redo),
+		save_project_button: "Ctrl+" + _key_name(shortcut_save_project),
+		export_button: "Ctrl+" + _key_name(shortcut_export_png),
+		recenter_view_button: _key_name(shortcut_reset_view),
+		prev_frame_button: _key_name(shortcut_prev_frame),
+		next_frame_button: _key_name(shortcut_next_frame),
+		play_button: _key_name(shortcut_play),
+	}
+	for node in find_children("*", "BaseButton", true, false):
+		var btn := node as BaseButton
+		# Skip ones with Inspector text, and code-made rows (auto names like "@Button@12").
+		if btn.tooltip_text.strip_edges() != "" or String(btn.name).begins_with("@"):
+			continue
+		var label: String = _tooltip_from_name(String(btn.name))
+		if label.is_empty():
+			continue
+		var key_text: String = String(shortcuts.get(btn, ""))
+		if key_text != "" and not key_text.ends_with("+"):
+			label += " (%s)" % key_text
+		btn.tooltip_text = label
+
+func _key_name(k: Key) -> String:
+	return "" if k == KEY_NONE else OS.get_keycode_string(k)
+
+# "AddFrameButton" -> "Add Frame", "ExportGIFButton" -> "Export GIF", "Prevous Frame" -> "Prevous Frame"
+func _tooltip_from_name(node_name: String) -> String:
+	var base: String = node_name
+	for suffix in ["Button", "CheckBox", "Toggle", "Btn"]:
+		if base.ends_with(suffix) and base.length() > suffix.length():
+			base = base.substr(0, base.length() - suffix.length())
+			break
+	var words: String = ""
+	for i in range(base.length()):
+		var ch: String = base[i]
+		var is_upper: bool = ch != ch.to_lower()
+		var prev_lower: bool = i > 0 and base[i - 1] == base[i - 1].to_lower() and base[i - 1] != " "
+		var next_lower: bool = i + 1 < base.length() and base[i + 1] != base[i + 1].to_upper()
+		var prev_upper: bool = i > 0 and base[i - 1] != base[i - 1].to_lower()
+		if i > 0 and is_upper and (prev_lower or (prev_upper and next_lower)):
+			words += " "
+		words += ch
+	return words.strip_edges()
