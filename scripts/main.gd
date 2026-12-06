@@ -253,6 +253,19 @@ var export_gif_button: BaseButton
 var gif_scale_spinbox: SpinBox
 var gif_save_dialog: FileDialog
 
+# File tabs (see the "File tabs" section at the end of the file).
+var documents: Array[Dictionary] = []   # one per tab; the open one's entry is {} (its data is live)
+var current_doc: int = 0
+var file_tabs: TabBar
+var new_file_button: BaseButton
+var new_file_size: Vector2i = Vector2i(64, 64)
+var untitled_counter: int = 1
+var doc_title: String = "Untitled 1"
+var doc_dirty: bool = false        # unsaved changes in the open drawing (tab shows "*")
+var suppress_dirty: bool = false
+var updating_tabs: bool = false
+var pending_close_doc_index: int = -1
+
 
 func _ready() -> void:
 	checkerboard_scale = max(1, checkerboard_scale)
@@ -272,6 +285,7 @@ func _ready() -> void:
 	_bind_frames_menu()
 	_init_frames()
 	_bind_gif_export()
+	_bind_file_tabs()
 	_setup_auto_tooltips()
 
 func _capture_base_canvas_extent() -> void:
@@ -1277,6 +1291,8 @@ func _on_confirm_dialog_confirmed() -> void:
 	var remove_idx: int = pending_remove_layer_index
 	var project_text: String = pending_project_text
 	var remove_frame_idx: int = pending_remove_frame_index
+	var close_doc_idx: int = pending_close_doc_index
+	pending_close_doc_index = -1
 	pending_confirm_action = ""
 	pending_resize_size = Vector2i(-1, -1)
 	pending_remove_layer_index = -1
@@ -1284,6 +1300,9 @@ func _on_confirm_dialog_confirmed() -> void:
 	pending_project_text = ""
 
 	match action:
+		"close_doc":
+			if close_doc_idx >= 0:
+				_close_document(close_doc_idx)
 		"remove_frame":
 			if remove_frame_idx >= 0:
 				_perform_remove_frame(remove_frame_idx)
@@ -1304,6 +1323,7 @@ func _on_confirm_dialog_canceled() -> void:
 	pending_resize_size = Vector2i(-1, -1)
 	pending_remove_layer_index = -1
 	pending_remove_frame_index = -1
+	pending_close_doc_index = -1
 	pending_project_text = ""
 	_sync_resize_inputs()
 
@@ -3050,6 +3070,7 @@ func _push_undo_snapshot() -> void:
 		undo_stack.pop_front()
 	redo_stack.clear()
 	_update_current_frame_thumb()
+	_mark_dirty()
 
 func undo() -> void:
 	if is_playing or undo_stack.size() <= 1:
@@ -3060,6 +3081,7 @@ func undo() -> void:
 	redo_stack.append(current_snapshot)
 	_restore_layers_snapshot(undo_stack.back())
 	_update_current_frame_thumb()
+	_mark_dirty()
 
 func redo() -> void:
 	if is_playing or redo_stack.is_empty():
@@ -3070,6 +3092,7 @@ func redo() -> void:
 	undo_stack.append(next_snapshot)
 	_restore_layers_snapshot(next_snapshot)
 	_update_current_frame_thumb()
+	_mark_dirty()
 
 func _build_active_layer_export_image() -> Image:
 	if layers.is_empty():
@@ -3240,7 +3263,8 @@ func _on_save_project_pressed() -> void:
 	if is_drawing_line:
 		_cancel_shape_drag()
 	if OS.has_feature("web"):
-		_download_bytes_web(_build_project_text().to_utf8_buffer(), "drawing.%s" % PROJECT_FILE_EXTENSION, "application/json")
+		_download_bytes_web(_build_project_text().to_utf8_buffer(), "%s.%s" % [doc_title.validate_filename(), PROJECT_FILE_EXTENSION], "application/json")
+		_mark_saved("")
 		return
 	_ensure_project_dialogs()
 	project_save_dialog.popup_centered_ratio(0.6)
@@ -3262,7 +3286,7 @@ func _save_project_to_path(path: String) -> void:
 		return
 	file.store_string(_build_project_text())
 	file.close()
-	last_project_path = path
+	_mark_saved(path)
 
 func _on_open_project_pressed() -> void:
 	if OS.has_feature("web"):
@@ -3278,8 +3302,7 @@ func _on_project_file_chosen_for_open(path: String) -> void:
 		return
 	var text: String = file.get_as_text()
 	file.close()
-	last_project_path = path
-	_request_open_project_text(text)
+	_open_project_in_tab(text, path)
 
 func _open_project_web() -> void:
 	if web_open_callback == null:
@@ -3289,7 +3312,7 @@ func _open_project_web() -> void:
 func _on_web_project_file_loaded(args: Array) -> void:
 	if args.is_empty():
 		return
-	_request_open_project_text(String(args[0]))
+	_open_project_in_tab(String(args[0]), "")
 
 # Opens the browser's file picker. The chosen file is passed to `callback` as text,
 # or (as_base64 = true) as a base64 string of its raw bytes.
@@ -3648,7 +3671,8 @@ func _load_project_from_text(text: String) -> bool:
 		preview_canvas.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 
 	# Every frame gets a fresh history holding just its loaded state.
-	frames.clear()
+	# (New arrays, not clear(): other open file tabs may still hold the old ones.)
+	frames = []
 	for i in range(frame_snaps.size()):
 		var u: Array[Array] = []
 		var r: Array[Array] = []
@@ -3880,7 +3904,7 @@ func _make_canvas_overlay(node_name: String) -> TextureRect:
 
 # Called once from _ready (after the first undo snapshot) and after loading a v1 file.
 func _init_frames() -> void:
-	frames.clear()
+	frames = []  # new array: other open file tabs may still hold the old one
 	frames.append(_make_frame_entry([], undo_stack, redo_stack, active_layer_index))
 	current_frame = 0
 	_ensure_frame_overlays()
@@ -3920,7 +3944,10 @@ func _load_frame(idx: int) -> void:
 	redo_stack = f["redo"]
 	f["layers"] = []  # live copy is in `layers` now
 	if undo_stack.is_empty():
+		var was_suppressed: bool = suppress_dirty
+		suppress_dirty = true  # a starting history point is not an edit
 		_push_undo_snapshot()
+		suppress_dirty = was_suppressed
 	_update_current_frame_thumb()
 
 func _reset_interactions_for_frame_change() -> void:
@@ -3982,6 +4009,7 @@ func _insert_frame_after_current(snap: Array[Dictionary]) -> void:
 	frames.insert(current_frame + 1, _make_frame_entry(snap, u, r, active_layer_index))
 	_load_frame(current_frame + 1)
 	_rebuild_frames_ui()
+	_mark_dirty()
 
 func _on_remove_frame_pressed() -> void:
 	if frames.size() <= 1:
@@ -3999,6 +4027,7 @@ func _perform_remove_frame(idx: int) -> void:
 	if is_playing:
 		_stop_playback()
 	_reset_interactions_for_frame_change()
+	_mark_dirty()
 	if idx != current_frame:
 		_store_current_frame()
 		frames.remove_at(idx)
@@ -4021,6 +4050,7 @@ func _move_current_frame(delta: int) -> void:
 	frames.insert(target, f)
 	current_frame = target
 	_rebuild_frames_ui()
+	_mark_dirty()
 
 func _update_current_frame_thumb() -> void:
 	if frames.is_empty() or image == null:
@@ -4557,3 +4587,240 @@ func _tooltip_from_name(node_name: String) -> String:
 			words += " "
 		words += ch
 	return words.strip_edges()
+
+# ---------------------------------------------------------------------------
+# File tabs (several drawings open at once)
+#
+# Scene nodes (found by name, all optional):
+#   FileTabs       - a TabBar. Set "Tab Close Display Policy" in the Inspector to show x buttons.
+#   NewFileButton  - opens a new blank drawing in a new tab
+#
+# The open drawing's data is live in the normal variables (frames, layers, grid_size...).
+# Other tabs are stored in `documents`; switching tabs swaps them in and out.
+# Opening a .gddraw file opens it in a new tab (or reuses an empty, untouched tab).
+# ---------------------------------------------------------------------------
+
+func _bind_file_tabs() -> void:
+	file_tabs = _find_named(["FileTabs", "FileTabBar"]) as TabBar
+	new_file_button = _find_named(["NewFileButton"]) as BaseButton
+	_connect_pressed(new_file_button, _on_new_file_pressed)
+	new_file_size = grid_size
+	documents = [{}]  # slot for the drawing that is open right now
+	current_doc = 0
+	untitled_counter = 1
+	doc_title = "Untitled 1"
+	doc_dirty = false
+	if file_tabs:
+		if not file_tabs.tab_changed.is_connected(_on_file_tab_changed):
+			file_tabs.tab_changed.connect(_on_file_tab_changed)
+		if not file_tabs.tab_close_pressed.is_connected(_on_file_tab_close_pressed):
+			file_tabs.tab_close_pressed.connect(_on_file_tab_close_pressed)
+	_rebuild_file_tabs()
+
+func _mark_dirty() -> void:
+	if suppress_dirty or doc_dirty:
+		return
+	doc_dirty = true
+	_update_current_tab_title()
+
+func _mark_saved(path: String) -> void:
+	if path != "":
+		last_project_path = path
+		doc_title = path.get_file().get_basename()
+	doc_dirty = false
+	_update_current_tab_title()
+
+func _tab_title(title: String, dirty: bool) -> String:
+	return title + (" *" if dirty else "")
+
+func _update_current_tab_title() -> void:
+	if file_tabs and current_doc < file_tabs.tab_count:
+		file_tabs.set_tab_title(current_doc, _tab_title(doc_title, doc_dirty))
+		file_tabs.set_tab_tooltip(current_doc, last_project_path if last_project_path != "" else doc_title)
+
+func _rebuild_file_tabs() -> void:
+	if file_tabs == null:
+		return
+	updating_tabs = true
+	file_tabs.clear_tabs()
+	for i in range(documents.size()):
+		if i == current_doc:
+			file_tabs.add_tab(_tab_title(doc_title, doc_dirty))
+		else:
+			var d: Dictionary = documents[i]
+			file_tabs.add_tab(_tab_title(String(d.get("title", "Untitled")), bool(d.get("dirty", false))))
+			file_tabs.set_tab_tooltip(i, String(d.get("path", "")))
+	if file_tabs.tab_count > 0:
+		file_tabs.current_tab = current_doc
+	_update_current_tab_title()
+	updating_tabs = false
+
+func _on_file_tab_changed(idx: int) -> void:
+	if updating_tabs or idx == current_doc:
+		return
+	_switch_document(idx)
+
+# Saves the live drawing into documents[current_doc].
+func _store_current_document() -> void:
+	_store_current_frame()
+	documents[current_doc] = {
+		"frames": frames,
+		"current_frame": current_frame,
+		"size": grid_size,
+		"fps": playback_fps,
+		"loop": playback_loop,
+		"path": last_project_path,
+		"title": doc_title,
+		"dirty": doc_dirty,
+		"zoom": view_zoom,
+		"pan": view_pan,
+	}
+
+# Makes documents[idx] the live drawing (the current one must be stored first).
+func _load_document(idx: int) -> void:
+	current_doc = idx
+	var d: Dictionary = documents[idx]
+	grid_size = d["size"]
+	playback_fps = float(d.get("fps", 12.0))
+	playback_loop = bool(d.get("loop", true))
+	last_project_path = String(d.get("path", ""))
+	doc_title = String(d.get("title", "Untitled"))
+	doc_dirty = bool(d.get("dirty", false))
+	view_zoom = float(d.get("zoom", 1.0))
+	view_pan = d.get("pan", Vector2.ZERO)
+	_rebuild_size_buffers()
+	frames = d["frames"]
+	current_frame = clampi(int(d.get("current_frame", 0)), 0, frames.size() - 1)
+	documents[idx] = {}  # live copy is in the normal variables now
+	suppress_dirty = true
+	_load_frame(current_frame)
+	suppress_dirty = false
+	_after_canvas_changed()
+
+func _switch_document(idx: int) -> void:
+	if idx < 0 or idx >= documents.size() or idx == current_doc:
+		return
+	_stop_playback()
+	_reset_interactions_for_frame_change()
+	_store_current_document()
+	_load_document(idx)
+	_rebuild_file_tabs()
+
+# Size-dependent buffers for the live drawing (after grid_size changes).
+func _rebuild_size_buffers() -> void:
+	image = _create_blank_layer_image(grid_size)
+	canvas_texture = ImageTexture.create_from_image(image)
+	preview_image = _create_blank_layer_image(grid_size)
+	preview_texture = ImageTexture.create_from_image(preview_image)
+	if preview_canvas:
+		preview_canvas.texture = preview_texture
+		preview_canvas.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+
+func _after_canvas_changed() -> void:
+	if fps_spinbox:
+		fps_spinbox.set_value_no_signal(playback_fps)
+	if loop_button:
+		loop_button.set_pressed_no_signal(playback_loop)
+	_update_canvas_aspect_ratio()
+	_rebuild_checkerboard()
+	_apply_auto_grid_scale()
+	_sync_resize_inputs()
+	_sync_resize_mode_option()
+	_rebuild_frames_ui()
+	if grid_overlay:
+		grid_overlay.queue_redraw()
+	if pixel_canvas:
+		pixel_canvas.queue_redraw()
+
+# Adds an empty slot after the live drawing's tab and makes it current. The caller fills it.
+func _open_new_document_slot() -> int:
+	_stop_playback()
+	_reset_interactions_for_frame_change()
+	_store_current_document()
+	documents.append({})
+	current_doc = documents.size() - 1
+	return current_doc
+
+func _on_new_file_pressed() -> void:
+	_open_new_document_slot()
+	_replace_current_with_blank()
+
+# A tab that was never edited or saved can be replaced when opening a file.
+func _current_document_is_blank() -> bool:
+	return not doc_dirty and last_project_path == "" and frames.size() <= 1 and undo_stack.size() <= 1
+
+func _open_project_in_tab(text: String, path: String) -> void:
+	var reuse: bool = _current_document_is_blank()
+	var previous: int = current_doc
+	if not reuse:
+		_open_new_document_slot()
+	suppress_dirty = true
+	var ok: bool = _load_project_from_text(text)
+	suppress_dirty = false
+	if not ok:
+		if not reuse:
+			# Nothing was changed by the failed load; go back to the previous tab.
+			documents.remove_at(current_doc)
+			current_doc = previous
+			_load_document(previous)
+			_rebuild_file_tabs()
+		return
+	last_project_path = path
+	if path != "":
+		doc_title = path.get_file().get_basename()
+	else:
+		untitled_counter += 1
+		doc_title = "Opened %d" % untitled_counter
+	doc_dirty = false
+	_rebuild_file_tabs()
+
+func _on_file_tab_close_pressed(idx: int) -> void:
+	var dirty: bool = doc_dirty if idx == current_doc else bool(documents[idx].get("dirty", false))
+	if dirty:
+		pending_close_doc_index = idx
+		var title: String = doc_title if idx == current_doc else String(documents[idx].get("title", "Untitled"))
+		_show_confirm_warning("close_doc", "Close Drawing", "\"%s\" has unsaved changes. Close it anyway?" % title)
+		return
+	_close_document(idx)
+
+func _close_document(idx: int) -> void:
+	if idx < 0 or idx >= documents.size():
+		return
+	if documents.size() == 1:
+		# Closing the last tab leaves one fresh blank drawing.
+		_stop_playback()
+		_reset_interactions_for_frame_change()
+		_replace_current_with_blank()
+		return
+	if idx != current_doc:
+		documents.remove_at(idx)
+		if idx < current_doc:
+			current_doc -= 1
+		_rebuild_file_tabs()
+		return
+	_stop_playback()
+	_reset_interactions_for_frame_change()
+	documents.remove_at(idx)
+	_load_document(mini(idx, documents.size() - 1))
+	_rebuild_file_tabs()
+
+func _replace_current_with_blank() -> void:
+	untitled_counter += 1
+	grid_size = new_file_size
+	last_project_path = ""
+	doc_title = "Untitled %d" % untitled_counter
+	doc_dirty = false
+	view_zoom = 1.0
+	view_pan = Vector2.ZERO
+	_rebuild_size_buffers()
+	active_layer_index = 0
+	var empty: Array[Dictionary] = []
+	_restore_layers_snapshot(empty)
+	undo_stack = []
+	redo_stack = []
+	suppress_dirty = true
+	_push_undo_snapshot()
+	_init_frames()
+	suppress_dirty = false
+	_after_canvas_changed()
+	_rebuild_file_tabs()
