@@ -70,6 +70,22 @@ load_path = "res://.godot/imported/ViewTypesV2.png-8a181d0b00d825f8bbe23d9915f07
 atlas = SubResource("CompressedTexture2D_jyhfs")
 region = Rect2(64, 32, 32, 32)
 
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_a8y0u"]
+bg_color = Color(0.28118682, 0.2811869, 0.28118676, 1)
+border_width_left = 2
+border_width_top = 2
+border_width_right = 2
+border_width_bottom = 2
+border_color = Color(0, 0, 0, 1)
+corner_radius_top_left = 2
+corner_radius_top_right = 2
+corner_radius_bottom_right = 2
+corner_radius_bottom_left = 2
+expand_margin_left = 3.0
+expand_margin_top = 3.0
+expand_margin_right = 3.0
+expand_margin_bottom = 3.0
+
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_eb6dy"]
 border_width_left = 1
 border_width_top = 1
@@ -145,6 +161,22 @@ region = Rect2(64, 32, 32, 32)
 atlas = ExtResource("8_tipki")
 region = Rect2(0, 64, 32, 32)
 
+[sub_resource type="StyleBoxFlat" id="StyleBoxFlat_trceg"]
+bg_color = Color(0.28118682, 0.2811869, 0.28118676, 1)
+border_width_left = 2
+border_width_top = 2
+border_width_right = 2
+border_width_bottom = 2
+border_color = Color(0, 0, 0, 1)
+corner_radius_top_left = 2
+corner_radius_top_right = 2
+corner_radius_bottom_right = 2
+corner_radius_bottom_left = 2
+expand_margin_left = 3.0
+expand_margin_top = 3.0
+expand_margin_right = 3.0
+expand_margin_bottom = 3.0
+
 [sub_resource type="StyleBoxFlat" id="StyleBoxFlat_sugp2"]
 bg_color = Color(0, 0, 0, 0.49019608)
 border_width_left = 5
@@ -153,7 +185,7 @@ border_width_right = 5
 border_width_bottom = 5
 border_color = Color(0, 0, 0, 1)
 
-[node name="Control" type="Control" unique_id=2067109057 node_paths=PackedStringArray("layers_menu_container", "layers_list_container", "add_layer_button", "remove_layer_button")]
+[node name="Control" type="Control" unique_id=2067109057]
 layout_mode = 3
 anchors_preset = 15
 anchor_right = 1.0
@@ -162,10 +194,6 @@ grow_horizontal = 2
 grow_vertical = 2
 script = ExtResource("1_o5qli")
 grid_line_color = Color(1, 1, 1, 1)
-layers_menu_container = NodePath("MarginContainer/VBoxContainer/Workspace/HBoxContainer/LayersMenu")
-layers_list_container = NodePath("MarginContainer/VBoxContainer/Workspace/HBoxContainer/LayersMenu/LayersVBox/LayersScroll/LayersList")
-add_layer_button = NodePath("MarginContainer/VBoxContainer/Workspace/HBoxContainer/LayersMenu/LayersVBox/AddLayerButton")
-remove_layer_button = NodePath("MarginContainer/VBoxContainer/Workspace/HBoxContainer/LayersMenu/LayersVBox/RemoveLayerButton")
 
 [node name="MarginContainer" type="MarginContainer" parent="." unique_id=1838032166]
 layout_mode = 1
@@ -246,7 +274,7 @@ layout_mode = 2
 toggle_mode = true
 icon = SubResource("AtlasTexture_tefeu")
 
-[node name="ShortcutsButton" type="Button" parent="MarginContainer/VBoxContainer/TopBar/HBoxContainer" unique_id=1302601817]
+[node name="SettingsButton" type="Button" parent="MarginContainer/VBoxContainer/TopBar/HBoxContainer" unique_id=1302601817]
 layout_mode = 2
 text = "⚙️"
 
@@ -276,6 +304,10 @@ layout_mode = 2
 [node name="ExportGifButton" type="Button" parent="MarginContainer/VBoxContainer/TopBar/HBoxContainer" unique_id=1088617576]
 layout_mode = 2
 text = "Export Gif"
+
+[node name="ExportSpritesheetButton" type="Button" parent="MarginContainer/VBoxContainer/TopBar/HBoxContainer" unique_id=691526328]
+layout_mode = 2
+text = "Export Sheet"
 
 [node name="Second Bar" type="PanelContainer" parent="MarginContainer/VBoxContainer" unique_id=1046520683]
 layout_mode = 2
@@ -353,6 +385,14 @@ popup/item_8/text = "Left"
 popup/item_8/icon = SubResource("AtlasTexture_muem4")
 popup/item_8/id = 8
 
+[node name="TilePreviewButton" type="Button" parent="MarginContainer/VBoxContainer/Second Bar/HBoxContainer" unique_id=1352107780]
+layout_mode = 2
+text = "Prev"
+
+[node name="LayoutModeButton" type="Button" parent="MarginContainer/VBoxContainer/Second Bar/HBoxContainer" unique_id=1885196880]
+layout_mode = 2
+text = "Layout"
+
 [node name="Workspace" type="MarginContainer" parent="MarginContainer/VBoxContainer" unique_id=1058111696]
 layout_mode = 2
 size_flags_vertical = 3
@@ -362,7 +402,7 @@ layout_mode = 2
 
 [node name="LeftSide" type="PanelContainer" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer" unique_id=1624374746]
 layout_mode = 2
-theme_override_styles/panel = ExtResource("2_85g3d")
+theme_override_styles/panel = SubResource("StyleBoxFlat_a8y0u")
 
 [node name="HBoxContainer" type="HBoxContainer" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/LeftSide" unique_id=1825622702]
 layout_mode = 2
@@ -595,6 +635,30 @@ popup/item_2/text = "magic"
 popup/item_2/icon = SubResource("AtlasTexture_og1vs")
 popup/item_2/id = 2
 
+[node name="ReplaceColorButton" type="Button" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Tools/GridContainer" unique_id=425420601]
+custom_minimum_size = Vector2(70, 70)
+layout_mode = 2
+size_flags_horizontal = 0
+theme_override_styles/normal = ExtResource("9_choun")
+icon = ExtResource("2_0wfyh")
+expand_icon = true
+
+[node name="MirrorXButton" type="Button" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Tools/GridContainer" unique_id=2039774744]
+custom_minimum_size = Vector2(70, 70)
+layout_mode = 2
+size_flags_horizontal = 0
+theme_override_styles/normal = ExtResource("9_choun")
+icon = ExtResource("2_0wfyh")
+expand_icon = true
+
+[node name="MirrorYButton" type="Button" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/LeftSide/HBoxContainer/Tools/GridContainer" unique_id=894945408]
+custom_minimum_size = Vector2(70, 70)
+layout_mode = 2
+size_flags_horizontal = 0
+theme_override_styles/normal = ExtResource("9_choun")
+icon = ExtResource("2_0wfyh")
+expand_icon = true
+
 [node name="CenterContainer" type="CenterContainer" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer" unique_id=1562676659]
 layout_mode = 2
 size_flags_horizontal = 3
@@ -638,34 +702,89 @@ grow_horizontal = 2
 grow_vertical = 2
 mouse_filter = 2
 
-[node name="LayersMenu" type="PanelContainer" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer" unique_id=1709013123]
-layout_mode = 2
-theme_override_styles/panel = ExtResource("2_85g3d")
-
-[node name="LayersVBox" type="VBoxContainer" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/LayersMenu" unique_id=491881351]
+[node name="VBoxContainer" type="VBoxContainer" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer" unique_id=1565057068]
+custom_minimum_size = Vector2(250, 0)
 layout_mode = 2
 
-[node name="LayersFoldButton" type="Button" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/LayersMenu/LayersVBox" unique_id=1153549570]
+[node name="LayersMenu" type="PanelContainer" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/VBoxContainer" unique_id=1709013123]
+layout_mode = 2
+size_flags_vertical = 3
+theme_override_styles/panel = SubResource("StyleBoxFlat_trceg")
+
+[node name="LayersVBox" type="VBoxContainer" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/VBoxContainer/LayersMenu" unique_id=491881351]
 layout_mode = 2
 
-[node name="FoldLabel" type="Label" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/LayersMenu/LayersVBox" unique_id=1026214758]
+[node name="LayersFoldButton" type="Button" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/VBoxContainer/LayersMenu/LayersVBox" unique_id=1153549570]
+layout_mode = 2
+
+[node name="FoldLabel" type="Label" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/VBoxContainer/LayersMenu/LayersVBox" unique_id=1026214758]
 layout_mode = 2
 text = "Layers"
 horizontal_alignment = 1
 
-[node name="AddLayerButton" type="Button" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/LayersMenu/LayersVBox" unique_id=351166049]
+[node name="AddLayerButton" type="Button" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/VBoxContainer/LayersMenu/LayersVBox" unique_id=351166049]
 layout_mode = 2
 text = "+ Add Layer"
 
-[node name="RemoveLayerButton" type="Button" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/LayersMenu/LayersVBox" unique_id=1163999508]
+[node name="RemoveLayerButton" type="Button" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/VBoxContainer/LayersMenu/LayersVBox" unique_id=1163999508]
 layout_mode = 2
 text = "- Remove Layer"
 
-[node name="LayersScroll" type="ScrollContainer" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/LayersMenu/LayersVBox" unique_id=1925828451]
+[node name="LayersScroll" type="ScrollContainer" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/VBoxContainer/LayersMenu/LayersVBox" unique_id=1925828451]
 layout_mode = 2
 size_flags_vertical = 3
 
-[node name="LayersList" type="VBoxContainer" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/LayersMenu/LayersVBox/LayersScroll" unique_id=1081265936]
+[node name="LayersList" type="VBoxContainer" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/VBoxContainer/LayersMenu/LayersVBox/LayersScroll" unique_id=1081265936]
+layout_mode = 2
+
+[node name="PaletteMenu" type="PanelContainer" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/VBoxContainer" unique_id=289735151]
+custom_minimum_size = Vector2(0, 200)
+layout_mode = 2
+theme_override_styles/panel = ExtResource("2_85g3d")
+
+[node name="VBoxContainer" type="VBoxContainer" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/VBoxContainer/PaletteMenu" unique_id=194711513]
+layout_mode = 2
+
+[node name="HBoxContainer" type="HBoxContainer" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/VBoxContainer/PaletteMenu/VBoxContainer" unique_id=2018090067]
+layout_mode = 2
+
+[node name="PaletteDropdown" type="OptionButton" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/VBoxContainer/PaletteMenu/VBoxContainer/HBoxContainer" unique_id=872492811]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="NewPaletteButton" type="Button" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/VBoxContainer/PaletteMenu/VBoxContainer/HBoxContainer" unique_id=907206605]
+layout_mode = 2
+text = "+"
+
+[node name="DeletePaletteButton" type="Button" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/VBoxContainer/PaletteMenu/VBoxContainer/HBoxContainer" unique_id=1998537897]
+layout_mode = 2
+text = "X"
+
+[node name="ImportPaletteButton" type="Button" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/VBoxContainer/PaletteMenu/VBoxContainer/HBoxContainer" unique_id=1669700083]
+layout_mode = 2
+text = "Import"
+
+[node name="PaletteEditRow" type="HBoxContainer" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/VBoxContainer/PaletteMenu/VBoxContainer" unique_id=1842806819]
+layout_mode = 2
+
+[node name="PaletteColorPicker" type="ColorPickerButton" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/VBoxContainer/PaletteMenu/VBoxContainer/PaletteEditRow" unique_id=1082525747]
+layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="AddColorButton" type="Button" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/VBoxContainer/PaletteMenu/VBoxContainer/PaletteEditRow" unique_id=383546622]
+layout_mode = 2
+text = "+"
+
+[node name="RemoveColorButton" type="Button" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/VBoxContainer/PaletteMenu/VBoxContainer/PaletteEditRow" unique_id=2139066153]
+layout_mode = 2
+text = "-"
+
+[node name="ScrollContainer" type="ScrollContainer" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/VBoxContainer/PaletteMenu/VBoxContainer" unique_id=1098704278]
+custom_minimum_size = Vector2(0, 120)
+layout_mode = 2
+size_flags_vertical = 3
+
+[node name="PaletteGrid" type="GridContainer" parent="MarginContainer/VBoxContainer/Workspace/HBoxContainer/VBoxContainer/PaletteMenu/VBoxContainer/ScrollContainer" unique_id=1068249660]
 layout_mode = 2
 
 [node name="SavePngDialog" type="FileDialog" parent="." unique_id=1853900023]
@@ -697,15 +816,81 @@ access = 2
 filters = PackedStringArray(".gif")
 use_native_dialog = true
 
-[node name="ShortcutsMenu" type="CanvasLayer" parent="." unique_id=594149773]
+[node name="ImportPaletteDialog" type="FileDialog" parent="." unique_id=1657939509]
+title = "Open a File"
+file_mode = 0
+access = 2
+use_native_dialog = true
+
+[node name="OptionsMenu" type="Window" parent="." unique_id=1690655702]
+oversampling_override = 1.0
+initial_position = 3
+size = Vector2i(300, 200)
+current_screen = 0
 visible = false
 
-[node name="Panel" type="Panel" parent="ShortcutsMenu" unique_id=1781575117]
+[node name="Panel" type="Panel" parent="OptionsMenu" unique_id=1781575117]
 anchors_preset = 15
 anchor_right = 1.0
 anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
+size_flags_horizontal = 3
+size_flags_vertical = 3
 theme_override_styles/panel = SubResource("StyleBoxFlat_sugp2")
+
+[node name="VBoxContainer" type="VBoxContainer" parent="OptionsMenu/Panel" unique_id=89322421]
+layout_mode = 1
+anchors_preset = 8
+anchor_left = 0.5
+anchor_top = 0.5
+anchor_right = 0.5
+anchor_bottom = 0.5
+offset_left = -90.0
+offset_top = -50.5
+offset_right = 90.0
+offset_bottom = 50.5
+grow_horizontal = 2
+grow_vertical = 2
+
+[node name="CheckButton" type="CheckBox" parent="OptionsMenu/Panel/VBoxContainer" unique_id=266153877]
+layout_mode = 2
+size_flags_horizontal = 4
+button_pressed = true
+text = "Show Frames Menu"
+
+[node name="CheckButton2" type="CheckBox" parent="OptionsMenu/Panel/VBoxContainer" unique_id=1099317839]
+layout_mode = 2
+size_flags_horizontal = 4
+button_pressed = true
+text = "Show Tools Menu"
+
+[node name="CheckButton3" type="CheckBox" parent="OptionsMenu/Panel/VBoxContainer" unique_id=1140451433]
+layout_mode = 2
+size_flags_horizontal = 4
+button_pressed = true
+text = "Show Layers Menu"
+
+[node name="HBoxContainer" type="HBoxContainer" parent="OptionsMenu/Panel/VBoxContainer" unique_id=1676481131]
+layout_mode = 2
+
+[node name="Label" type="Label" parent="OptionsMenu/Panel/VBoxContainer/HBoxContainer" unique_id=1900144883]
+layout_mode = 2
+text = "Layers Color:"
+
+[node name="LayersMenuColorPicker" type="ColorPickerButton" parent="OptionsMenu/Panel/VBoxContainer/HBoxContainer" unique_id=1035901692]
+layout_mode = 2
+text = "Color"
+
+[node name="HBoxContainer2" type="HBoxContainer" parent="OptionsMenu/Panel/VBoxContainer" unique_id=257268020]
+layout_mode = 2
+
+[node name="Label" type="Label" parent="OptionsMenu/Panel/VBoxContainer/HBoxContainer2" unique_id=1426836674]
+layout_mode = 2
+text = "Tools & Frames Color:"
+
+[node name="LeftSideMenuColorPicker" type="ColorPickerButton" parent="OptionsMenu/Panel/VBoxContainer/HBoxContainer2" unique_id=22769802]
+layout_mode = 2
+text = "Color"
 
 [node name="ConfirmationDialog" type="ConfirmationDialog" parent="." unique_id=165062745]

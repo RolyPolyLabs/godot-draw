@@ -106,6 +106,17 @@ enum ResizeAnchor {
 @export var shortcut_export_png: Key = KEY_E
 ## Ctrl+this saves the .gddraw file (Ctrl+Shift+this = Save As).
 @export var shortcut_save_project: Key = KEY_S
+## Ctrl+this shows/hides the node named OptionsMenu.
+@export var shortcut_options_menu: Key = KEY_O
+## Toggles mirror drawing left/right (Shift+this: top/bottom).
+@export var shortcut_mirror: Key = KEY_M
+## Toggles the 3x3 tile preview around the canvas.
+@export var shortcut_tile_preview: Key = KEY_T
+## Previous / next colour in the current palette.
+@export var shortcut_palette_prev: Key = KEY_BRACKETLEFT
+@export var shortcut_palette_next: Key = KEY_BRACKETRIGHT
+## Ctrl+this turns layout mode on/off (drag panels around, right-click to hide).
+@export var shortcut_layout_mode: Key = KEY_L
 
 var active_tool: String = "draw"
 var current_color: Color = Color.BLACK
@@ -265,6 +276,8 @@ var doc_dirty: bool = false        # unsaved changes in the open drawing (tab sh
 var suppress_dirty: bool = false
 var updating_tabs: bool = false
 var pending_close_doc_index: int = -1
+var options_menu: Node  # found by name "OptionsMenu"; toggled with Ctrl+O
+var settings_button: BaseButton  # found by name "SettingsButton"; opens/closes OptionsMenu
 
 
 func _ready() -> void:
@@ -286,6 +299,9 @@ func _ready() -> void:
 	_init_frames()
 	_bind_gif_export()
 	_bind_file_tabs()
+	_bind_options_menu()
+	_bind_palette_menu()
+	_bind_extras()
 	_setup_auto_tooltips()
 
 func _capture_base_canvas_extent() -> void:
@@ -910,8 +926,8 @@ func _ensure_preview_canvas() -> void:
 		preview_canvas.stretch_mode = TextureRect.STRETCH_SCALE
 		canvas_layers_root.add_child(preview_canvas)
 
-func _create_blank_layer_image(size: Vector2i) -> Image:
-	var img := Image.create(maxi(1, size.x), maxi(1, size.y), false, Image.FORMAT_RGBA8)
+func _create_blank_layer_image(img_size: Vector2i) -> Image:
+	var img := Image.create(maxi(1, img_size.x), maxi(1, img_size.y), false, Image.FORMAT_RGBA8)
 	img.fill(Color(0, 0, 0, 0))
 	return img
 
@@ -994,6 +1010,11 @@ func _sync_layer_visual_order() -> void:
 		pixel_canvas.mouse_filter = Control.MOUSE_FILTER_STOP
 		pixel_canvas.texture = null
 		stack_parent.move_child(pixel_canvas, clampi(stack_parent.get_child_count() - 1, 0, stack_parent.get_child_count() - 1))
+	# Tile preview copies sit behind everything; the mirror axis line is drawn on top.
+	if tile_preview_overlay != null and is_instance_valid(tile_preview_overlay) and tile_preview_overlay.get_parent() == stack_parent:
+		stack_parent.move_child(tile_preview_overlay, 0)
+	if mirror_overlay != null and is_instance_valid(mirror_overlay) and mirror_overlay.get_parent() == stack_parent:
+		stack_parent.move_child(mirror_overlay, stack_parent.get_child_count() - 1)
 
 func _get_active_layer_image() -> Image:
 	if layers.is_empty():
@@ -1041,6 +1062,7 @@ func _composite_layers_to_image() -> void:
 				image.blend_rect(scaled_img, Rect2i(0, 0, grid_size.x, grid_size.y), Vector2i(0, 0))
 
 	_sync_layer_visual_order()
+	_tile_preview_refresh()
 
 func _clone_layers_snapshot() -> Array[Dictionary]:
 	var snap: Array[Dictionary] = []
@@ -1281,6 +1303,9 @@ func _ensure_confirm_dialog() -> void:
 func _show_confirm_warning(action_id: String, title: String, message: String) -> void:
 	_ensure_confirm_dialog()
 	pending_confirm_action = action_id
+	if not confirm_dialog.has_meta("normal_ok_text"):
+		confirm_dialog.set_meta("normal_ok_text", confirm_dialog.ok_button_text)
+	confirm_dialog.ok_button_text = "Quit Without Saving" if action_id == "quit" else String(confirm_dialog.get_meta("normal_ok_text"))
 	confirm_dialog.title = title
 	confirm_dialog.dialog_text = message
 	confirm_dialog.popup_centered()
@@ -1300,6 +1325,8 @@ func _on_confirm_dialog_confirmed() -> void:
 	pending_project_text = ""
 
 	match action:
+		"quit":
+			get_tree().quit()
 		"close_doc":
 			if close_doc_idx >= 0:
 				_close_document(close_doc_idx)
@@ -1371,13 +1398,39 @@ func _build_checkerboard_texture(sq_px: int) -> ImageTexture:
 
 	return ImageTexture.create_from_image(checker_img)
 
+var _checker_built_for: Vector2i = Vector2i(-1, -1)
+
+# The checkerboard is built in canvas pixels (2x2 checks per canvas pixel) and
+# stretched over the canvas, so it lines up with the pixels at every zoom level.
+func _build_canvas_checker_texture(grid: Vector2i) -> ImageTexture:
+	var per_px: int = 2 if maxi(grid.x, grid.y) <= 1024 else 1
+	var w: int = maxi(1, grid.x) * per_px
+	var h: int = maxi(1, grid.y) * per_px
+	var light := Color(0.78, 0.78, 0.78, 1.0)
+	var dark := Color(0.58, 0.58, 0.58, 1.0)
+	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	# Paint the first two rows, then copy them down the image (much faster than set_pixel everywhere).
+	for y in range(mini(2, h)):
+		for x in range(w):
+			img.set_pixel(x, y, light if (x + y) % 2 == 0 else dark)
+	var y2: int = 2
+	while y2 < h:
+		img.blit_rect(img, Rect2i(0, 0, w, mini(2, h - y2)), Vector2i(0, y2))
+		y2 += 2
+	return ImageTexture.create_from_image(img)
+
 func _rebuild_checkerboard() -> void:
-	var sq_px: int = _get_checker_square_px()
-	checkerboard_texture = _build_checkerboard_texture(sq_px)
-	if checkerboard:
-		checkerboard.texture = checkerboard_texture
-		checkerboard.stretch_mode = TextureRect.STRETCH_TILE
-		checkerboard.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	if checkerboard == null:
+		return
+	checkerboard.stretch_mode = TextureRect.STRETCH_SCALE
+	checkerboard.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	checkerboard.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	# Zooming only resizes the rect; rebuild the texture only when the canvas size changes.
+	if _checker_built_for == grid_size and checkerboard.texture != null:
+		return
+	_checker_built_for = grid_size
+	checkerboard_texture = _build_canvas_checker_texture(grid_size)
+	checkerboard.texture = checkerboard_texture
 
 func _apply_auto_grid_scale() -> void:
 	if not auto_scale_grid_with_size:
@@ -1941,12 +1994,26 @@ func _execute_command(command_id: String) -> void:
 			_quick_save_project()
 		"save_project_as":
 			_on_save_project_pressed()
+		"toggle_options_menu":
+			_toggle_options_menu()
 		"prev_frame":
 			_step_frame(-1)
 		"next_frame":
 			_step_frame(1)
 		"toggle_play":
 			_toggle_playback()
+		"toggle_mirror_x":
+			_set_mirror(not mirror_x_enabled, mirror_y_enabled)
+		"toggle_mirror_y":
+			_set_mirror(mirror_x_enabled, not mirror_y_enabled)
+		"toggle_tile_preview":
+			_set_tile_preview(not tile_preview_enabled)
+		"palette_prev":
+			_palette_step(-1)
+		"palette_next":
+			_palette_step(1)
+		"toggle_layout_mode":
+			_set_layout_edit_mode(not layout_edit_mode)
 
 func _resolve_command_for_key(key_event: InputEventKey) -> String:
 	var code: Key = key_event.keycode
@@ -1958,9 +2025,17 @@ func _resolve_command_for_key(key_event: InputEventKey) -> String:
 			return "save_project_as"
 		return ""
 
+	if key_event.shift_pressed and not key_event.ctrl_pressed and not key_event.alt_pressed:
+		if shortcut_mirror != KEY_NONE and code == shortcut_mirror:
+			return "toggle_mirror_y"
+
 	if key_event.ctrl_pressed and not key_event.alt_pressed and not key_event.shift_pressed:
 		if shortcut_save_project != KEY_NONE and code == shortcut_save_project:
 			return "save_project"
+		if shortcut_options_menu != KEY_NONE and code == shortcut_options_menu:
+			return "toggle_options_menu"
+		if shortcut_layout_mode != KEY_NONE and code == shortcut_layout_mode:
+			return "toggle_layout_mode"
 		if shortcut_undo != KEY_NONE and code == shortcut_undo:
 			return "undo"
 		if shortcut_redo != KEY_NONE and code == shortcut_redo:
@@ -2000,6 +2075,14 @@ func _resolve_command_for_key(key_event: InputEventKey) -> String:
 			return "next_frame"
 		if shortcut_play != KEY_NONE and (code == shortcut_play or (shortcut_play == KEY_ENTER and code == KEY_KP_ENTER)):
 			return "toggle_play"
+		if shortcut_mirror != KEY_NONE and code == shortcut_mirror:
+			return "toggle_mirror_x"
+		if shortcut_tile_preview != KEY_NONE and code == shortcut_tile_preview:
+			return "toggle_tile_preview"
+		if shortcut_palette_prev != KEY_NONE and code == shortcut_palette_prev:
+			return "palette_prev"
+		if shortcut_palette_next != KEY_NONE and code == shortcut_palette_next:
+			return "palette_next"
 
 	return ""
 
@@ -2617,9 +2700,21 @@ func _flood_fill(start_coord: Vector2i, bucket_color: Color) -> void:
 	var target_img: Image = _get_active_layer_image()
 	if target_img == null or not _is_valid_pixel(start_coord):
 		return
+	# With mirror drawing on, the mirrored spots are filled too (one undo step).
+	var changed: bool = false
+	for v in _mirror_variants():
+		if _flood_fill_once(target_img, _mirror_point(start_coord, v), bucket_color):
+			changed = true
+	if changed:
+		_refresh_active_layer_texture()
+		_push_undo_snapshot()
+
+func _flood_fill_once(target_img: Image, start_coord: Vector2i, bucket_color: Color) -> bool:
+	if not _is_valid_pixel(start_coord):
+		return false
 	var target_color: Color = target_img.get_pixel(start_coord.x, start_coord.y)
 	if _colors_match(target_color, bucket_color):
-		return
+		return false
 
 	var queue: Array[Vector2i] = [start_coord]
 	var visited: Dictionary = {start_coord: true}
@@ -2649,9 +2744,7 @@ func _flood_fill(start_coord: Vector2i, bucket_color: Color) -> void:
 				visited[n] = true
 				queue.append(n)
 
-	if changed:
-		_refresh_active_layer_texture()
-		_push_undo_snapshot()
+	return changed
 
 func _get_paint_color() -> Color:
 	if is_temp_erasing or active_tool == "eraser":
@@ -2668,42 +2761,50 @@ func _sample_pixel_color(coord: Vector2i) -> void:
 	current_color = sampled
 	if color_picker:
 		color_picker.color = current_color
+	_palette_highlight_current()
 	_set_active_tool("draw", true)
 
-func _is_inside_rounded_brush(dx: int, dy: int, half_low: int, half_high: int, size: int) -> bool:
-	if not round_large_brushes or size < 4:
+func _is_inside_rounded_brush(dx: int, dy: int, half_low: int, half_high: int, brush_px: int) -> bool:
+	if not round_large_brushes or brush_px < 4:
 		return true
 	var rx: float = maxf(1.0, float(half_low + half_high) * 0.5)
 	var ry: float = rx
 	var cx: float = float(half_high - half_low) * 0.5
 	var nx: float = (float(dx) - cx) / rx
 	var ny: float = (float(dy) - cx) / ry
-	var roundness: float = clampf(float(size - 3) / 12.0, 0.25, 0.75)
+	var roundness: float = clampf(float(brush_px - 3) / 12.0, 0.25, 0.75)
 	var box_dist: float = maxf(absf(nx), absf(ny))
 	var circle_dist: float = sqrt(nx * nx + ny * ny)
 	var blended: float = lerpf(box_dist, circle_dist, roundness)
 	return blended <= 1.05
 
-func _stamp_to_image(target_image: Image, coord: Vector2i, color: Color) -> void:
+# flip_x / flip_y mirror the brush shape itself, so a mirrored stroke is an exact
+# mirror image even with even-sized brushes.
+func _stamp_to_image(target_image: Image, coord: Vector2i, color: Color, flip_x: bool = false, flip_y: bool = false) -> void:
 	if target_image == null:
 		return
-	var size: int = maxi(1, int(round(float(brush_size))))
-	var half_low: int = int(floor(float(size - 1) / 2.0))
-	var half_high: int = size - 1 - half_low
+	var stamp_size: int = maxi(1, int(round(float(brush_size))))
+	var half_low: int = int(floor(float(stamp_size - 1) / 2.0))
+	var half_high: int = stamp_size - 1 - half_low
 
 	for dy in range(-half_low, half_high + 1):
 		for dx in range(-half_low, half_high + 1):
-			if not _is_inside_rounded_brush(dx, dy, half_low, half_high, size):
+			if not _is_inside_rounded_brush(dx, dy, half_low, half_high, stamp_size):
 				continue
-			var target := Vector2i(coord.x + dx, coord.y + dy)
+			var target := Vector2i(coord.x + (-dx if flip_x else dx), coord.y + (-dy if flip_y else dy))
 			if _is_valid_pixel(target):
 				target_image.set_pixel(target.x, target.y, color)
+
+# Stamps at `coord` and at its mirror positions (when mirror drawing is on).
+func _stamp_mirrored(target_image: Image, coord: Vector2i, color: Color) -> void:
+	for v in _mirror_variants():
+		_stamp_to_image(target_image, _mirror_point(coord, v), color, v.x == 1, v.y == 1)
 
 func _paint_pixel(coord: Vector2i) -> void:
 	var target_img: Image = _get_active_layer_image()
 	if target_img == null:
 		return
-	_stamp_to_image(target_img, coord, _get_paint_color())
+	_stamp_mirrored(target_img, coord, _get_paint_color())
 
 func _get_line_points(from_coord: Vector2i, to_coord: Vector2i) -> Array[Vector2i]:
 	var points: Array[Vector2i] = []
@@ -2736,7 +2837,7 @@ func _paint_line(from_coord: Vector2i, to_coord: Vector2i) -> void:
 	if target_img == null:
 		return
 	for pt in _get_line_points(from_coord, to_coord):
-		_stamp_to_image(target_img, pt, _get_paint_color())
+		_stamp_mirrored(target_img, pt, _get_paint_color())
 
 func _is_shape_tool(tool_name: String) -> bool:
 	return tool_name == "rectangle" or tool_name == "circle"
@@ -2906,6 +3007,11 @@ func _get_shape_fill_points(from_coord: Vector2i, to_coord: Vector2i, outline: A
 # inside first. `replace_interior` writes it as-is (preview / erase); otherwise it is
 # alpha-blended over the existing pixels so a semi-transparent fill tints instead of punching holes.
 func _draw_shape_to_image(target_image: Image, from_coord: Vector2i, to_coord: Vector2i, color: Color, interior: Color = Color(0, 0, 0, 0), interior_enabled: bool = false, replace_interior: bool = true) -> void:
+	# With mirror drawing on, the shape is also drawn at each mirror position.
+	for v in _mirror_variants():
+		_draw_shape_once(target_image, _mirror_point(from_coord, v), _mirror_point(to_coord, v), color, interior, interior_enabled, replace_interior, v.x == 1, v.y == 1)
+
+func _draw_shape_once(target_image: Image, from_coord: Vector2i, to_coord: Vector2i, color: Color, interior: Color, interior_enabled: bool, replace_interior: bool, flip_x: bool, flip_y: bool) -> void:
 	if target_image == null:
 		return
 	if active_tool == "rectangle" or active_tool == "circle":
@@ -2921,7 +3027,7 @@ func _draw_shape_to_image(target_image: Image, from_coord: Vector2i, to_coord: V
 				target_image.set_pixel(pt.x, pt.y, color)
 	else:
 		for pt in _get_line_points(from_coord, to_coord):
-			_stamp_to_image(target_image, pt, color)
+			_stamp_to_image(target_image, pt, color, flip_x, flip_y)
 
 func _update_line_preview(from_coord: Vector2i, to_coord: Vector2i) -> void:
 	if preview_image == null:
@@ -3031,6 +3137,7 @@ func _set_active_tool(tool_name: String, pressed: bool) -> void:
 
 func _on_color_changed(new_color: Color) -> void:
 	current_color = new_color
+	_palette_highlight_current()
 
 func _on_fill_color_changed(new_color: Color) -> void:
 	fill_color = new_color
@@ -3071,6 +3178,7 @@ func _push_undo_snapshot() -> void:
 	redo_stack.clear()
 	_update_current_frame_thumb()
 	_mark_dirty()
+	palette_used_dirty = true
 
 func undo() -> void:
 	if is_playing or undo_stack.size() <= 1:
@@ -3082,6 +3190,7 @@ func undo() -> void:
 	_restore_layers_snapshot(undo_stack.back())
 	_update_current_frame_thumb()
 	_mark_dirty()
+	palette_used_dirty = true
 
 func redo() -> void:
 	if is_playing or redo_stack.is_empty():
@@ -3093,6 +3202,7 @@ func redo() -> void:
 	_restore_layers_snapshot(next_snapshot)
 	_update_current_frame_thumb()
 	_mark_dirty()
+	palette_used_dirty = true
 
 func _build_active_layer_export_image() -> Image:
 	if layers.is_empty():
@@ -3618,8 +3728,8 @@ func _load_project_from_text(text: String) -> bool:
 		_show_info_message("Open Failed", "This drawing was saved by a newer version of the editor.")
 		return false
 
-	var size := Vector2i(int(data.get("width", 0)), int(data.get("height", 0)))
-	if size.x < 1 or size.y < 1 or size.x > PROJECT_MAX_SIZE or size.y > PROJECT_MAX_SIZE:
+	var canvas_size := Vector2i(int(data.get("width", 0)), int(data.get("height", 0)))
+	if canvas_size.x < 1 or canvas_size.y < 1 or canvas_size.x > PROJECT_MAX_SIZE or canvas_size.y > PROJECT_MAX_SIZE:
 		_show_info_message("Open Failed", "Invalid canvas size in file.")
 		return false
 
@@ -3635,7 +3745,7 @@ func _load_project_from_text(text: String) -> bool:
 	var frame_snaps: Array = []
 	var frame_active: Array[int] = []
 	for rf in raw_frames:
-		var fsnap: Array[Dictionary] = _parse_project_layers(rf.get("layers", []), size)
+		var fsnap: Array[Dictionary] = _parse_project_layers(rf.get("layers", []), canvas_size)
 		if fsnap.is_empty():
 			continue
 		frame_snaps.append(fsnap)
@@ -3661,7 +3771,7 @@ func _load_project_from_text(text: String) -> bool:
 	last_pixel = Vector2i(-1, -1)
 
 	# Rebuild size-dependent buffers (mirrors resize_canvas / _init_canvas).
-	grid_size = size
+	grid_size = canvas_size
 	image = _create_blank_layer_image(grid_size)
 	canvas_texture = ImageTexture.create_from_image(image)
 	preview_image = _create_blank_layer_image(grid_size)
@@ -3705,7 +3815,7 @@ func _load_project_from_text(text: String) -> bool:
 		grid_overlay.queue_redraw()
 	return true
 
-func _parse_project_layers(raw_layers: Variant, size: Vector2i) -> Array[Dictionary]:
+func _parse_project_layers(raw_layers: Variant, canvas_size: Vector2i) -> Array[Dictionary]:
 	var snap: Array[Dictionary] = []
 	if typeof(raw_layers) != TYPE_ARRAY:
 		return snap
@@ -3713,14 +3823,14 @@ func _parse_project_layers(raw_layers: Variant, size: Vector2i) -> Array[Diction
 		if typeof(raw_entry) != TYPE_DICTIONARY:
 			continue
 		var entry: Dictionary = raw_entry
-		var layer_img: Image = _create_blank_layer_image(size)
+		var layer_img: Image = _create_blank_layer_image(canvas_size)
 		var png_bytes: PackedByteArray = Marshalls.base64_to_raw(String(entry.get("png", "")))
 		if not png_bytes.is_empty():
 			var decoded := Image.new()
 			if decoded.load_png_from_buffer(png_bytes) == OK:
 				decoded.convert(Image.FORMAT_RGBA8)
-				var copy_w: int = mini(decoded.get_width(), size.x)
-				var copy_h: int = mini(decoded.get_height(), size.y)
+				var copy_w: int = mini(decoded.get_width(), canvas_size.x)
+				var copy_h: int = mini(decoded.get_height(), canvas_size.y)
 				layer_img.blit_rect(decoded, Rect2i(0, 0, copy_w, copy_h), Vector2i.ZERO)
 		snap.append({
 			"name": String(entry.get("name", "Layer %d" % (snap.size() + 1))),
@@ -3852,6 +3962,7 @@ func _bind_frames_menu() -> void:
 		play_button.focus_mode = Control.FOCUS_NONE
 		if not play_button.toggled.is_connected(_on_play_toggled):
 			play_button.toggled.connect(_on_play_toggled)
+		_sync_play_button(false)
 	if fps_spinbox:
 		if fps_spinbox.min_value < 1.0:
 			fps_spinbox.min_value = 1.0
@@ -4177,6 +4288,27 @@ func _on_play_toggled(pressed: bool) -> void:
 	else:
 		_stop_playback()
 
+@export_group("Play Button")
+## Icon while stopped. Leave empty to use the icon set on PlayButton in the Inspector.
+@export var play_icon: Texture2D
+## Icon while playing.
+@export var pause_icon: Texture2D
+
+# Shows the pressed state plus the play / pause icon and tooltip.
+func _sync_play_button(playing: bool) -> void:
+	if play_button == null:
+		return
+	play_button.set_pressed_no_signal(playing)
+	var b := play_button as Button
+	if b == null:
+		return
+	if not b.has_meta("play_icon"):
+		b.set_meta("play_icon", play_icon if play_icon != null else b.icon)  # remember the original
+	var stopped_icon := b.get_meta("play_icon") as Texture2D
+	if pause_icon != null:
+		b.icon = pause_icon if playing else stopped_icon
+	b.tooltip_text = "%s (%s)" % ["Pause" if playing else "Play", _key_name(shortcut_play)]
+
 func _toggle_playback() -> void:
 	if is_playing:
 		_stop_playback()
@@ -4185,8 +4317,7 @@ func _toggle_playback() -> void:
 
 func _start_playback() -> void:
 	if is_playing or frames.size() <= 1 or playback_rect == null:
-		if play_button:
-			play_button.set_pressed_no_signal(false)
+		_sync_play_button(false)
 		return
 	_reset_interactions_for_frame_change()
 	_clear_line_preview()
@@ -4205,13 +4336,11 @@ func _start_playback() -> void:
 	playback_rect.texture = playback_textures[playback_index]
 	playback_rect.visible = true
 	_show_playback_index()
-	if play_button:
-		play_button.set_pressed_no_signal(true)
+	_sync_play_button(true)
 
 func _stop_playback() -> void:
 	if not is_playing:
-		if play_button:
-			play_button.set_pressed_no_signal(false)
+		_sync_play_button(false)
 		return
 	is_playing = false
 	playback_textures.clear()
@@ -4219,11 +4348,11 @@ func _stop_playback() -> void:
 		playback_rect.visible = false
 		playback_rect.texture = null
 	_sync_layer_visual_order()  # shows the layer rects again
-	if play_button:
-		play_button.set_pressed_no_signal(false)
+	_sync_play_button(false)
 	_rebuild_frames_ui()
 
 func _process(delta: float) -> void:
+	_palette_process(delta)
 	if not is_playing:
 		return
 	playback_time += delta
@@ -4556,7 +4685,9 @@ func _setup_auto_tooltips() -> void:
 	for node in find_children("*", "BaseButton", true, false):
 		var btn := node as BaseButton
 		# Skip ones with Inspector text, and code-made rows (auto names like "@Button@12").
-		if btn.tooltip_text.strip_edges() != "" or String(btn.name).begins_with("@"):
+		# ...and default names like "CheckButton2", which say nothing useful.
+		if btn.tooltip_text.strip_edges() != "" or String(btn.name).begins_with("@") \
+				or String(btn.name).begins_with(btn.get_class()):
 			continue
 		var label: String = _tooltip_from_name(String(btn.name))
 		if label.is_empty():
@@ -4634,6 +4765,7 @@ func _tab_title(title: String, dirty: bool) -> String:
 	return title + (" *" if dirty else "")
 
 func _update_current_tab_title() -> void:
+	_sync_web_unsaved_flag()
 	if file_tabs and current_doc < file_tabs.tab_count:
 		file_tabs.set_tab_title(current_doc, _tab_title(doc_title, doc_dirty))
 		file_tabs.set_tab_tooltip(current_doc, last_project_path if last_project_path != "" else doc_title)
@@ -4696,6 +4828,7 @@ func _load_document(idx: int) -> void:
 	_load_frame(current_frame)
 	suppress_dirty = false
 	_after_canvas_changed()
+	palette_used_dirty = true
 
 func _switch_document(idx: int) -> void:
 	if idx < 0 or idx >= documents.size() or idx == current_doc:
@@ -4823,4 +4956,1801 @@ func _replace_current_with_blank() -> void:
 	_init_frames()
 	suppress_dirty = false
 	_after_canvas_changed()
+	palette_used_dirty = true
 	_rebuild_file_tabs()
+
+# ---------------------------------------------------------------------------
+# Options menu (Ctrl+O)
+#
+# Shows/hides the node named "OptionsMenu". It can be a window type
+# (PopupPanel, Window, AcceptDialog...) or any Control such as a Panel.
+# ---------------------------------------------------------------------------
+
+# Called from _ready: hooks up the window's X button, Ctrl+O inside the window,
+# and the "Show ..." checkboxes inside it.
+func _bind_options_menu() -> void:
+	options_menu = _find_named(["OptionsMenu"])
+	if options_menu == null:
+		push_warning("Options menu: no node named 'OptionsMenu' found.")
+		return
+	print("Options menu: found %s" % options_menu.name)
+	# A button in the scene that opens/closes the menu, like Ctrl+O.
+	settings_button = _find_named(["SettingsButton", "OptionsButton", "OptionsMenuButton"]) as BaseButton
+	_connect_pressed(settings_button, _toggle_options_menu)
+	if settings_button and settings_button.tooltip_text.strip_edges() == "":
+		settings_button.tooltip_text = "Settings (Ctrl+%s)" % _key_name(shortcut_options_menu)
+	if options_menu is Window:
+		var win := options_menu as Window
+		# A plain Window only *asks* to close when X is clicked; we have to hide it.
+		if not win.close_requested.is_connected(win.hide):
+			win.close_requested.connect(win.hide)
+		# While a window is open it gets the key presses, so it listens for Ctrl+O itself.
+		if not win.window_input.is_connected(_on_options_window_input):
+			win.window_input.connect(_on_options_window_input)
+	# Each toggle button inside the menu shows/hides the panel it names, e.g.
+	# "Show Layers Menu" -> LayersMenu, "Show Tools Menu" -> Tools.
+	for node in options_menu.find_children("*", "BaseButton", true, false):
+		var btn := node as BaseButton
+		if btn is ColorPickerButton:
+			_bind_panel_color_picker(btn as ColorPickerButton)
+			continue
+		if not (btn is CheckBox or btn is CheckButton or btn.toggle_mode):
+			continue
+		var target: CanvasItem = _find_panel_for_toggle(btn)
+		if target == null:
+			push_warning("Options menu: '%s' doesn't match any panel name." % btn.name)
+			continue
+		btn.toggle_mode = true
+		panel_toggle_buttons[target] = btn  # so layout mode's "Hide" can untick it
+		var cb := _on_panel_visibility_toggled.bind(target)
+		if not btn.toggled.is_connected(cb):
+			btn.toggled.connect(cb)
+		target.visible = btn.button_pressed  # start in the state the checkbox shows
+
+# A ColorPickerButton named "<Panel>ColorPicker" (e.g. "LayersMenuColorPicker") sets the
+# background colour of that panel's "panel" style. Spaces and capitals are ignored.
+func _bind_panel_color_picker(picker: ColorPickerButton) -> void:
+	var s: String = String(picker.name).replace(" ", "").to_lower()
+	for suffix in ["colorpickerbutton", "colorpicker", "colourpicker", "picker", "color", "colour"]:
+		if s.ends_with(suffix) and s.length() > suffix.length():
+			s = s.substr(0, s.length() - suffix.length())
+			break
+	# Try the name as written, then with "Menu"/"Panel" dropped or added:
+	# "LeftSideMenu" -> LeftSide, "Layers" -> LayersMenu.
+	var candidates: Array[String] = [s]
+	for suffix in ["menu", "panel"]:
+		if s.ends_with(suffix) and s.length() > suffix.length():
+			candidates.append(s.substr(0, s.length() - suffix.length()))
+	candidates.append(s + "menu")
+	var target: Control = null
+	var all_controls: Array[Node] = find_children("*", "Control", true, false)
+	for want in candidates:
+		for node in all_controls:
+			if node == options_menu or options_menu.is_ancestor_of(node):
+				continue
+			if String(node.name).replace(" ", "").to_lower() == want:
+				target = node as Control
+				break
+		if target != null:
+			break
+	if target == null:
+		push_warning("Options menu: colour picker '%s' doesn't match any panel name." % picker.name)
+		return
+	var style := target.get_theme_stylebox("panel") as StyleBoxFlat
+	if style != null:
+		picker.color = style.bg_color  # picker starts at the panel's current colour
+	print("Options menu: %s -> %s (%s)" % [picker.name, target.name, target.get_class()])
+	var cb := _set_panel_bg_color.bind(target)
+	if not picker.color_changed.is_connected(cb):
+		picker.color_changed.connect(cb)
+
+func _set_panel_bg_color(color: Color, target: Control) -> void:
+	if not is_instance_valid(target):
+		return
+	var style := target.get_theme_stylebox("panel") as StyleBoxFlat
+	if not target.has_meta("own_panel_style"):
+		# Give this panel its own copy, so panels sharing the style keep their colour.
+		style = style.duplicate() as StyleBoxFlat if style != null else StyleBoxFlat.new()
+		target.add_theme_stylebox_override("panel", style)
+		target.set_meta("own_panel_style", true)
+	style.bg_color = color
+
+func _on_panel_visibility_toggled(shown: bool, target: CanvasItem) -> void:
+	if is_instance_valid(target):
+		target.visible = shown
+
+# Works out the panel from the button's name, then its text:
+# "ShowLayersMenuCheck" / "Show Layers Menu" -> tries "layersmenu", then "layers".
+# Spaces and capitals are ignored. Nodes inside the options menu are never matched.
+func _find_panel_for_toggle(btn: BaseButton) -> CanvasItem:
+	var candidates: Array[String] = []
+	var sources: Array[String] = [String(btn.name)]
+	if btn is Button:
+		sources.append((btn as Button).text)
+	for src in sources:
+		var s: String = src.replace(" ", "").to_lower()
+		for suffix in ["checkbox", "checkbutton", "check", "toggle", "button"]:
+			if s.ends_with(suffix) and s.length() > suffix.length():
+				s = s.substr(0, s.length() - suffix.length())
+				break
+		if s.begins_with("show") and s.length() > 4:
+			s = s.substr(4)
+		if s != "" and not candidates.has(s):
+			candidates.append(s)
+		for suffix in ["menu", "panel"]:
+			if s.ends_with(suffix) and s.length() > suffix.length():
+				var shorter: String = s.substr(0, s.length() - suffix.length())
+				if not candidates.has(shorter):
+					candidates.append(shorter)
+	var all_nodes: Array[Node] = find_children("*", "CanvasItem", true, false)
+	for want in candidates:
+		for node in all_nodes:
+			if node == options_menu or options_menu.is_ancestor_of(node):
+				continue
+			if String(node.name).replace(" ", "").to_lower() == want:
+				return node as CanvasItem
+	return null
+
+func _toggle_options_menu() -> void:
+	if options_menu == null or not is_instance_valid(options_menu):
+		_bind_options_menu()
+		if options_menu == null:
+			push_warning("Ctrl+O: no node named 'OptionsMenu' found.")
+			return
+	if options_menu is Window:
+		var win := options_menu as Window
+		if win.visible:
+			win.hide()
+		else:
+			win.popup_centered()
+	elif options_menu is CanvasItem:
+		var ci := options_menu as CanvasItem
+		ci.visible = not ci.visible
+
+func _on_options_window_input(event: InputEvent) -> void:
+	var k := event as InputEventKey
+	if k == null or not k.pressed or k.echo:
+		return
+	if k.ctrl_pressed and not k.shift_pressed and not k.alt_pressed and k.keycode == shortcut_options_menu:
+		(options_menu as Window).hide()
+		(options_menu as Window).set_input_as_handled()
+
+# ---------------------------------------------------------------------------
+# Colour palette panel
+#   Scene nodes (found by name):
+#     PaletteMenu          the panel (Options "Show Palette Menu" / colour picker work with it)
+#     PaletteTabs          TabBar
+#     ImportPaletteButton  Button
+#     PaletteGrid          GridContainer, ideally inside a ScrollContainer
+#     NewPaletteButton     Button: adds an empty custom palette tab
+#     PaletteEditRow       HBoxContainer, shown only on custom tabs, holding:
+#       PaletteColorPicker   ColorPickerButton (its popup is made compact)
+#       AddColorButton       Button: adds the picker's colour to the palette
+#       RemoveColorButton    Button: removes the selected swatch
+#   Tabs: Basic, In Drawing (every colour used in this file, most used first),
+#   then imported (.gpl, .hex, .pal, .txt, .png) and custom palettes. Those are
+#   remembered between launches and can be closed with the tab's X.
+#   Left-click a swatch: drawing colour (and selects it).  Right-click: fill colour.
+# ---------------------------------------------------------------------------
+
+const PALETTE_SAVE_PATH := "user://palettes.cfg"
+const PALETTE_TAB_BASIC := 0
+const PALETTE_TAB_USED := 1
+const PALETTE_FIXED_TABS := 2
+const PALETTE_MAX_COLORS := 256
+const PALETTE_BASIC_HEX: Array[String] = [
+	"000000", "222034", "45283c", "663931", "8f563b", "df7126", "d9a066", "eec39a",
+	"fbf236", "99e550", "6abe30", "37946e", "4b692f", "524b24", "323c39", "3f3f74",
+	"306082", "5b6ee1", "639bff", "5fcde4", "cbdbfc", "ffffff", "9badb7", "847e87",
+	"696a6a", "595652", "76428a", "ac3232", "d95763", "d77bba", "8f974a", "8a6f30",
+	"ff0000", "ff8000", "ffff00", "00ff00", "00ffff", "0000ff", "8000ff", "ff00ff",
+]
+
+@export_group("Palette")
+@export var palette_swatch_size: int = 20
+@export var palette_compact_picker: bool = true
+@export var palette_picker_size: int = 128  # side of the compact picker's colour square, in px
+
+var palette_new_button: BaseButton
+var palette_edit_row: Control
+var palette_edit_picker: ColorPickerButton
+var palette_add_color_button: BaseButton
+var palette_remove_color_button: BaseButton
+var palette_selected_index: int = -1
+var palette_dropdown: OptionButton
+var palette_delete_button: BaseButton
+var palette_menu: Control
+var palette_tabs: TabBar
+var palette_grid: GridContainer
+var palette_import_button: BaseButton
+var palette_import_dialog: FileDialog
+var palette_imported: Array[Dictionary] = []  # {"name": String, "colors": PackedColorArray}
+var palette_used_dirty: bool = true
+var palette_used_timer: float = 0.0
+var palette_updating_tabs: bool = false
+var web_palette_callback: JavaScriptObject
+
+func _bind_palette_menu() -> void:
+	palette_menu = _find_named(["PaletteMenu", "PalettePanel", "Palette"]) as Control
+	palette_tabs = _find_named(["PaletteTabs", "PaletteTabBar"]) as TabBar
+	palette_dropdown = _find_named(["PaletteDropdown", "PaletteSelect", "PaletteOptionButton", "PaletteTabs"]) as OptionButton
+	palette_delete_button = _find_named(["DeletePaletteButton", "RemovePaletteButton"]) as BaseButton
+	palette_grid = _find_named(["PaletteGrid", "PaletteColors"]) as GridContainer
+	palette_import_button = _find_named(["ImportPaletteButton", "PaletteImportButton"]) as BaseButton
+	if palette_grid == null:
+		if palette_menu != null:
+			push_warning("Palette: add a GridContainer named PaletteGrid inside PaletteMenu.")
+		return
+
+	var scroll := palette_grid.get_parent() as ScrollContainer
+	if scroll:
+		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+		palette_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		if not scroll.resized.is_connected(_palette_update_columns):
+			scroll.resized.connect(_palette_update_columns)
+	elif not palette_grid.resized.is_connected(_palette_update_columns):
+		palette_grid.resized.connect(_palette_update_columns)
+	palette_grid.add_theme_constant_override("h_separation", 2)
+	palette_grid.add_theme_constant_override("v_separation", 2)
+
+	if palette_tabs:
+		palette_tabs.focus_mode = Control.FOCUS_NONE
+		if not palette_tabs.tab_changed.is_connected(_on_palette_tab_changed):
+			palette_tabs.tab_changed.connect(_on_palette_tab_changed)
+		if not palette_tabs.tab_close_pressed.is_connected(_on_palette_tab_close_pressed):
+			palette_tabs.tab_close_pressed.connect(_on_palette_tab_close_pressed)
+	if palette_dropdown:
+		palette_dropdown.focus_mode = Control.FOCUS_NONE
+		if not palette_dropdown.item_selected.is_connected(_on_palette_tab_changed):
+			palette_dropdown.item_selected.connect(_on_palette_tab_changed)
+	_connect_pressed(palette_delete_button, _on_delete_palette_pressed)
+	_palette_set_tooltip(palette_delete_button, "Delete this palette")
+
+	_connect_pressed(palette_import_button, _on_import_palette_pressed)
+	if palette_import_button and palette_import_button.tooltip_text.strip_edges() == "":
+		palette_import_button.tooltip_text = "Import palette (.gpl, .hex, .pal, .txt, .png)"
+
+	# Custom palettes
+	palette_new_button = _find_named(["NewPaletteButton", "AddPaletteButton"]) as BaseButton
+	palette_edit_row = _find_named(["PaletteEditRow", "PaletteEditor"]) as Control
+	palette_edit_picker = _find_named(["PaletteColorPicker", "PaletteEditColorPicker"]) as ColorPickerButton
+	palette_add_color_button = _find_named(["AddColorButton", "PaletteAddColorButton"]) as BaseButton
+	palette_remove_color_button = _find_named(["RemoveColorButton", "PaletteRemoveColorButton"]) as BaseButton
+	_connect_pressed(palette_new_button, _on_new_palette_pressed)
+	_connect_pressed(palette_add_color_button, _on_palette_add_color_pressed)
+	_connect_pressed(palette_remove_color_button, _on_palette_remove_color_pressed)
+	_palette_set_tooltip(palette_new_button, "New custom palette")
+	_palette_set_tooltip(palette_add_color_button, "Add this colour to the palette")
+	_palette_set_tooltip(palette_remove_color_button, "Remove the selected colour")
+	_palette_set_tooltip(palette_edit_picker, "Colour to add")
+	if palette_edit_picker:
+		palette_edit_picker.focus_mode = Control.FOCUS_NONE
+		palette_edit_picker.color = current_color
+		if palette_edit_picker.custom_minimum_size == Vector2.ZERO:
+			palette_edit_picker.custom_minimum_size = Vector2(28, 22)
+		palette_edit_picker.edit_alpha = true
+		if palette_compact_picker:
+			# Small picker: shrunken colour square and hue bar, sliders kept for alpha.
+			var cp: ColorPicker = palette_edit_picker.get_picker()
+			cp.edit_alpha = true
+			cp.presets_visible = false
+			cp.color_modes_visible = false
+			cp.sampler_visible = false
+			cp.sliders_visible = true
+			cp.hex_visible = true
+			var sv: int = maxi(64, palette_picker_size)
+			cp.add_theme_constant_override("sv_width", sv)
+			cp.add_theme_constant_override("sv_height", sv)
+			cp.add_theme_constant_override("h_width", maxi(10, int(sv / 10.0)))
+			cp.add_theme_constant_override("margin", 4)
+			# Keep only the alpha slider. Godot may re-show sliders when it refreshes,
+			# so hide them again each time the popup opens or the colour changes.
+			_palette_hide_rgb_sliders(cp)
+			var popup: PopupPanel = palette_edit_picker.get_popup()
+			popup.about_to_popup.connect(_palette_hide_rgb_sliders.bind(cp))
+			cp.color_changed.connect(func(_c: Color): _palette_hide_rgb_sliders.call_deferred(cp))
+
+	_palette_load_saved()
+	_palette_rebuild_tabs(PALETTE_TAB_BASIC)
+
+func _palette_rebuild_tabs(select_idx: int) -> void:
+	if palette_tabs:
+		palette_updating_tabs = true
+		palette_tabs.clear_tabs()
+		palette_tabs.add_tab("Basic")
+		palette_tabs.add_tab("In Drawing")
+		for p in palette_imported:
+			palette_tabs.add_tab(String(p["name"]))
+		palette_tabs.current_tab = clampi(select_idx, 0, palette_tabs.tab_count - 1)
+		palette_updating_tabs = false
+	if palette_dropdown:
+		palette_updating_tabs = true
+		palette_dropdown.clear()
+		palette_dropdown.add_item("Basic")
+		palette_dropdown.add_item("In Drawing")
+		for p in palette_imported:
+			palette_dropdown.add_item(String(p["name"]))
+		palette_dropdown.select(clampi(select_idx, 0, palette_dropdown.item_count - 1))
+		palette_updating_tabs = false
+	_palette_show_current()
+
+func _palette_current_tab() -> int:
+	if palette_tabs:
+		return palette_tabs.current_tab
+	if palette_dropdown:
+		return maxi(0, palette_dropdown.selected)
+	return PALETTE_TAB_BASIC
+
+func _on_delete_palette_pressed() -> void:
+	_on_palette_tab_close_pressed(_palette_current_tab())
+
+func _on_palette_tab_changed(_idx: int) -> void:
+	if palette_updating_tabs:
+		return
+	palette_selected_index = -1
+	_palette_show_current()
+
+func _on_palette_tab_close_pressed(idx: int) -> void:
+	if idx < PALETTE_FIXED_TABS:
+		return
+	palette_imported.remove_at(idx - PALETTE_FIXED_TABS)
+	_palette_save()
+	_palette_rebuild_tabs(idx - 1)
+
+func _palette_current_colors() -> PackedColorArray:
+	var tab: int = _palette_current_tab()
+	if tab == PALETTE_TAB_USED:
+		return _palette_collect_used()
+	if tab >= PALETTE_FIXED_TABS and tab - PALETTE_FIXED_TABS < palette_imported.size():
+		return palette_imported[tab - PALETTE_FIXED_TABS]["colors"]
+	var basic := PackedColorArray()
+	for h in PALETTE_BASIC_HEX:
+		basic.append(Color.html(h))
+	return basic
+
+func _palette_show_current() -> void:
+	if palette_grid == null:
+		return
+	var tab: int = _palette_current_tab()
+	if palette_tabs:
+		# Only imported palettes can be closed.
+		palette_tabs.tab_close_display_policy = TabBar.CLOSE_BUTTON_SHOW_ACTIVE_ONLY if tab >= PALETTE_FIXED_TABS else TabBar.CLOSE_BUTTON_SHOW_NEVER
+	if palette_delete_button:
+		palette_delete_button.disabled = tab < PALETTE_FIXED_TABS  # Basic / In Drawing can't be deleted
+	if tab == PALETTE_TAB_USED:
+		palette_used_dirty = false
+	_palette_update_edit_row()
+
+	for child in palette_grid.get_children():
+		palette_grid.remove_child(child)
+		child.queue_free()
+
+	var colors: PackedColorArray = _palette_current_colors()
+	if colors.is_empty():
+		var empty := Label.new()
+		if tab == PALETTE_TAB_USED:
+			empty.text = "Nothing drawn yet"
+		elif _palette_is_custom_tab():
+			empty.text = "Pick a colour and press +"
+		else:
+			empty.text = "Empty palette"
+		empty.modulate = Color(1, 1, 1, 0.6)
+		palette_grid.add_child(empty)
+	if palette_selected_index >= colors.size():
+		palette_selected_index = -1
+	for i in range(colors.size()):
+		palette_grid.add_child(_palette_make_swatch(colors[i], i))
+	_palette_update_columns()
+	_palette_highlight_current()
+
+func _palette_make_swatch(c: Color, idx: int) -> Button:
+	var b := Button.new()
+	var s: float = float(maxi(8, palette_swatch_size))
+	b.custom_minimum_size = Vector2(s, s)
+	b.focus_mode = Control.FOCUS_NONE
+	b.set_meta("palette_color", c)
+	b.set_meta("palette_index", idx)
+	b.tooltip_text = "#%s\nLeft-click: drawing colour\nRight-click: fill colour" % c.to_html(c.a < 1.0)
+	var hover := _palette_swatch_style(c, Color.WHITE, 2)
+	b.add_theme_stylebox_override("hover", hover)
+	b.add_theme_stylebox_override("pressed", hover)
+	b.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	b.add_theme_stylebox_override("normal", _palette_swatch_style(c, Color(0, 0, 0, 0.45), 1))
+	b.gui_input.connect(_on_palette_swatch_input.bind(c, idx))
+	return b
+
+func _palette_swatch_style(c: Color, border: Color, width: int) -> StyleBoxFlat:
+	var sb := StyleBoxFlat.new()
+	sb.bg_color = c
+	sb.border_color = border
+	sb.set_border_width_all(width)
+	return sb
+
+func _on_palette_swatch_input(event: InputEvent, c: Color, idx: int) -> void:
+	var mb := event as InputEventMouseButton
+	if mb == null or not mb.pressed:
+		return
+	if mb.button_index == MOUSE_BUTTON_LEFT:
+		current_color = c
+		if color_picker:
+			color_picker.color = c
+		palette_selected_index = idx
+		if palette_edit_picker and _palette_is_custom_tab():
+			palette_edit_picker.color = c
+		_palette_highlight_current()
+	elif mb.button_index == MOUSE_BUTTON_RIGHT:
+		fill_color = c
+		if fill_color_picker:
+			fill_color_picker.color = c
+
+# Gives the swatch that matches the drawing colour a white border.
+func _palette_highlight_current() -> void:
+	if palette_grid == null:
+		return
+	# On a custom palette the clicked swatch is the selection (what "-" removes).
+	var by_index: bool = _palette_is_custom_tab() and palette_selected_index >= 0
+	for child in palette_grid.get_children():
+		var b := child as Button
+		if b == null or not b.has_meta("palette_color"):
+			continue
+		var c: Color = b.get_meta("palette_color")
+		var selected: bool = int(b.get_meta("palette_index")) == palette_selected_index if by_index else c.is_equal_approx(current_color)
+		b.add_theme_stylebox_override("normal", _palette_swatch_style(c, Color.WHITE if selected else Color(0, 0, 0, 0.45), 2 if selected else 1))
+
+func _palette_update_columns() -> void:
+	if palette_grid == null:
+		return
+	var host := palette_grid.get_parent() as Control
+	var width: float = host.size.x if host is ScrollContainer else palette_grid.size.x
+	if host is ScrollContainer:
+		var vbar := (host as ScrollContainer).get_v_scroll_bar()
+		if vbar and vbar.visible:
+			width -= vbar.size.x
+	var step: float = float(maxi(8, palette_swatch_size)) + 2.0
+	var cols: int = maxi(1, int(floor((width + 2.0) / step)))
+	if palette_grid.columns != cols:
+		palette_grid.columns = cols
+
+# Refreshes the "In Drawing" tab a moment after the drawing changes, only while it is shown.
+func _palette_process(delta: float) -> void:
+	if not palette_used_dirty or palette_grid == null:
+		return
+	if _palette_current_tab() != PALETTE_TAB_USED or not palette_grid.is_visible_in_tree():
+		return
+	palette_used_timer += delta
+	if palette_used_timer < 0.25:
+		return
+	palette_used_timer = 0.0
+	_palette_show_current()
+
+# Every colour in every layer of every frame of this file, most used first.
+func _palette_collect_used() -> PackedColorArray:
+	var images: Array[Image] = []
+	for l in layers:
+		var img := l.get("image") as Image
+		if img:
+			images.append(img)
+	for fi in range(frames.size()):
+		if fi == current_frame:
+			continue
+		for entry in frames[fi].get("layers", []):
+			var img := (entry as Dictionary).get("image") as Image
+			if img:
+				images.append(img)
+
+	var counts: Dictionary = {}
+	for img in images:
+		var src: Image = img
+		if src.get_format() != Image.FORMAT_RGBA8:
+			src = img.duplicate()
+			src.convert(Image.FORMAT_RGBA8)
+		var data: PackedByteArray = src.get_data()
+		var i: int = 0
+		var n: int = data.size()
+		while i < n:
+			var a: int = data[i + 3]
+			if a > 0:
+				var key: int = (data[i] << 24) | (data[i + 1] << 16) | (data[i + 2] << 8) | a
+				counts[key] = int(counts.get(key, 0)) + 1
+			i += 4
+
+	var keys: Array = counts.keys()
+	keys.sort_custom(func(x, y): return counts[x] > counts[y])
+	var out := PackedColorArray()
+	for k in keys:
+		if out.size() >= PALETTE_MAX_COLORS:
+			break
+		var key: int = k
+		out.append(Color8((key >> 24) & 0xff, (key >> 16) & 0xff, (key >> 8) & 0xff, key & 0xff))
+	return out
+
+# --- Importing -------------------------------------------------------------
+
+func _on_import_palette_pressed() -> void:
+	if OS.has_feature("web"):
+		if web_palette_callback == null:
+			web_palette_callback = JavaScriptBridge.create_callback(_on_web_palette_file_loaded)
+		_web_pick_file(".gpl,.hex,.pal,.txt,.png", "gddrawOnPaletteLoaded", web_palette_callback, true)
+		return
+	if palette_import_dialog == null:
+		palette_import_dialog = _find_or_create_file_dialog(["ImportPaletteDialog"], "ImportPaletteDialog")
+		palette_import_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		palette_import_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		# Godot adds "All Recognized" (every type below) and "All Files" by itself.
+		palette_import_dialog.filters = PackedStringArray([
+			"*.gpl ; GIMP Palette",
+			"*.hex ; Hex list (Lospec)",
+			"*.pal ; JASC / RIFF Palette",
+			"*.txt ; Paint.NET Palette",
+			"*.png ; Image (unique colours)",
+		])
+		_connect_dialog_only_to(palette_import_dialog, _on_palette_file_chosen)
+	palette_import_dialog.popup_centered_ratio(0.6)
+
+func _on_palette_file_chosen(path: String) -> void:
+	var bytes: PackedByteArray = FileAccess.get_file_as_bytes(path)
+	if bytes.is_empty():
+		_show_info_message("Import Failed", "Could not read %s" % path)
+		return
+	_palette_import_bytes(bytes, path.get_file().get_basename())
+
+func _on_web_palette_file_loaded(args: Array) -> void:
+	if args.is_empty():
+		return
+	_palette_import_bytes(Marshalls.base64_to_raw(String(args[0])), "Palette %d" % (palette_imported.size() + 1))
+
+func _palette_import_bytes(bytes: PackedByteArray, palette_name: String) -> void:
+	var colors := PackedColorArray()
+	var is_png: bool = bytes.size() >= 8 and bytes[0] == 0x89 and bytes[1] == 0x50 and bytes[2] == 0x4E and bytes[3] == 0x47
+	var is_riff: bool = bytes.size() >= 24 and bytes.slice(0, 4).get_string_from_ascii() == "RIFF" and bytes.slice(8, 12).get_string_from_ascii() == "PAL "
+	if is_png:
+		colors = _palette_from_png(bytes)
+	elif is_riff:
+		colors = _palette_from_riff(bytes)
+	else:
+		var parsed: Dictionary = _palette_parse_text(bytes.get_string_from_utf8())
+		colors = parsed["colors"]
+		if String(parsed["name"]) != "":
+			palette_name = String(parsed["name"])
+
+	if colors.is_empty():
+		_show_info_message("Import Failed", "No colours were found in that file.")
+		return
+	if palette_name.strip_edges() == "":
+		palette_name = "Palette %d" % (palette_imported.size() + 1)
+	palette_imported.append({"name": palette_name, "colors": colors})
+	_palette_save()
+	_palette_rebuild_tabs(PALETTE_FIXED_TABS + palette_imported.size() - 1)
+
+# Unique colours of a PNG in reading order (up to PALETTE_MAX_COLORS).
+func _palette_from_png(bytes: PackedByteArray) -> PackedColorArray:
+	var out := PackedColorArray()
+	var img := Image.new()
+	if img.load_png_from_buffer(bytes) != OK:
+		return out
+	img.convert(Image.FORMAT_RGBA8)
+	var data: PackedByteArray = img.get_data()
+	var seen: Dictionary = {}
+	var i: int = 0
+	while i < data.size() and out.size() < PALETTE_MAX_COLORS:
+		var a: int = data[i + 3]
+		if a > 0:
+			var key: int = (data[i] << 24) | (data[i + 1] << 16) | (data[i + 2] << 8) | a
+			if not seen.has(key):
+				seen[key] = true
+				out.append(Color8(data[i], data[i + 1], data[i + 2], a))
+		i += 4
+	return out
+
+# Microsoft RIFF palette: "RIFF" size "PAL " "data" size version(2) count(2) then r g b flags.
+func _palette_from_riff(bytes: PackedByteArray) -> PackedColorArray:
+	var out := PackedColorArray()
+	var count: int = bytes[22] | (bytes[23] << 8)
+	var p: int = 24
+	for _i in range(count):
+		if p + 3 >= bytes.size() or out.size() >= PALETTE_MAX_COLORS:
+			break
+		out.append(Color8(bytes[p], bytes[p + 1], bytes[p + 2]))
+		p += 4
+	return out
+
+# Reads GIMP .gpl, JASC .pal, Lospec .hex and Paint.NET .txt palettes.
+func _palette_parse_text(text: String) -> Dictionary:
+	var colors := PackedColorArray()
+	var palette_name: String = ""
+	var lines: PackedStringArray = text.replace("\r", "").split("\n")
+	var is_jasc: bool = lines.size() > 0 and lines[0].strip_edges() == "JASC-PAL"
+	for li in range(lines.size()):
+		if colors.size() >= PALETTE_MAX_COLORS:
+			break
+		var line: String = lines[li].strip_edges()
+		if line == "" or line.begins_with("#") or line.begins_with(";"):
+			continue
+		if line.begins_with("Name:"):
+			palette_name = line.substr(5).strip_edges()
+			continue
+		if line.begins_with("GIMP Palette") or line.begins_with("Columns:") or line == "JASC-PAL":
+			continue
+		if is_jasc and li <= 2:
+			continue  # version and colour count lines
+		var parts: PackedStringArray = line.replace("\t", " ").split(" ", false)
+		if parts.size() >= 3 and parts[0].is_valid_int() and parts[1].is_valid_int() and parts[2].is_valid_int():
+			colors.append(Color8(clampi(int(parts[0]), 0, 255), clampi(int(parts[1]), 0, 255), clampi(int(parts[2]), 0, 255)))
+			continue
+		var h: String = parts[0].trim_prefix("#").trim_prefix("0x").trim_prefix("0X")
+		if not h.is_valid_hex_number(false):
+			continue
+		if h.length() == 6:
+			colors.append(Color.html(h))
+		elif h.length() == 8:
+			colors.append(Color.html(h.substr(2) + h.substr(0, 2)))  # Paint.NET is AARRGGBB
+	return {"colors": colors, "name": palette_name}
+
+# --- Remembering imported palettes ---------------------------------------------
+
+func _palette_save() -> void:
+	var list: Array = []
+	for p in palette_imported:
+		var hexes: Array = []
+		for c in (p["colors"] as PackedColorArray):
+			hexes.append(c.to_html(true))
+		list.append({"name": p["name"], "colors": hexes, "custom": bool(p.get("custom", false))})
+	var cfg := ConfigFile.new()
+	cfg.set_value("palettes", "list", list)
+	cfg.save(PALETTE_SAVE_PATH)
+
+func _palette_load_saved() -> void:
+	palette_imported = []
+	var cfg := ConfigFile.new()
+	if cfg.load(PALETTE_SAVE_PATH) != OK:
+		return
+	for entry in cfg.get_value("palettes", "list", []):
+		if not (entry is Dictionary):
+			continue
+		var d: Dictionary = entry
+		var colors := PackedColorArray()
+		for h in d.get("colors", []):
+			colors.append(Color.html(String(h)))
+		var is_custom: bool = bool(d.get("custom", false))
+		if is_custom or not colors.is_empty():
+			palette_imported.append({"name": String(d.get("name", "Palette")), "colors": colors, "custom": is_custom})
+
+# --- Custom palettes -----------------------------------------------------------
+
+# Hides every slider row of a ColorPicker except alpha ("A"). The rows sit in an
+# internal GridContainer as Label, HSlider, SpinBox; the Label's text names the channel.
+func _palette_hide_rgb_sliders(cp: ColorPicker) -> void:
+	var stack: Array[Node] = [cp]
+	while not stack.is_empty():
+		var node: Node = stack.pop_back()
+		if node is GridContainer:
+			var cells: Array[Node] = node.get_children(true)
+			for i in range(cells.size()):
+				var lbl := cells[i] as Label
+				if lbl == null or i + 1 >= cells.size() or not (cells[i + 1] is HSlider):
+					continue
+				var keep: bool = lbl.text.strip_edges().to_upper() == "A"
+				for j in range(i, mini(i + 3, cells.size())):
+					var cell := cells[j] as Control
+					if cell and cell.visible != keep:
+						cell.visible = keep
+		for child in node.get_children(true):
+			stack.append(child)
+
+func _palette_set_tooltip(ctrl: Control, text: String) -> void:
+	if ctrl and ctrl.tooltip_text.strip_edges() == "":
+		ctrl.tooltip_text = text
+
+func _palette_is_custom_tab() -> bool:
+	var i: int = _palette_current_tab() - PALETTE_FIXED_TABS
+	return i >= 0 and i < palette_imported.size() and bool(palette_imported[i].get("custom", false))
+
+# The picker / + / - row is only shown on custom palettes.
+func _palette_update_edit_row() -> void:
+	var show_row: bool = _palette_is_custom_tab()
+	if palette_edit_row:
+		palette_edit_row.visible = show_row
+	else:
+		for c in [palette_edit_picker, palette_add_color_button, palette_remove_color_button]:
+			if c:
+				(c as Control).visible = show_row
+
+func _on_new_palette_pressed() -> void:
+	var n: int = 1
+	for p in palette_imported:
+		if bool(p.get("custom", false)):
+			n += 1
+	palette_imported.append({"name": "Custom %d" % n, "colors": PackedColorArray(), "custom": true})
+	_palette_save()
+	palette_selected_index = -1
+	_palette_rebuild_tabs(PALETTE_FIXED_TABS + palette_imported.size() - 1)
+	if palette_edit_picker:
+		palette_edit_picker.color = current_color
+
+func _on_palette_add_color_pressed() -> void:
+	if not _palette_is_custom_tab():
+		return
+	var p: Dictionary = palette_imported[_palette_current_tab() - PALETTE_FIXED_TABS]
+	var colors: PackedColorArray = p["colors"]
+	var c: Color = palette_edit_picker.color if palette_edit_picker else current_color
+	for existing in colors:
+		if existing.is_equal_approx(c):
+			return  # already in this palette
+	if colors.size() >= PALETTE_MAX_COLORS:
+		return
+	colors.append(c)
+	p["colors"] = colors  # PackedColorArray is copied on assignment, so store it back
+	palette_selected_index = colors.size() - 1
+	_palette_save()
+	_palette_show_current()
+
+func _on_palette_remove_color_pressed() -> void:
+	if not _palette_is_custom_tab():
+		return
+	var p: Dictionary = palette_imported[_palette_current_tab() - PALETTE_FIXED_TABS]
+	var colors: PackedColorArray = p["colors"]
+	var idx: int = palette_selected_index
+	if idx < 0 or idx >= colors.size():
+		# Nothing clicked yet: remove the swatch matching the drawing colour, if any.
+		idx = -1
+		for i in range(colors.size()):
+			if colors[i].is_equal_approx(current_color):
+				idx = i
+				break
+	if idx < 0:
+		return
+	colors.remove_at(idx)
+	p["colors"] = colors
+	palette_selected_index = mini(idx, colors.size() - 1)
+	_palette_save()
+	_palette_show_current()
+
+# Name shown for the current palette (used for exported files).
+func _palette_current_name() -> String:
+	var tab: int = _palette_current_tab()
+	if tab == PALETTE_TAB_USED:
+		return "In Drawing"
+	if tab >= PALETTE_FIXED_TABS and tab - PALETTE_FIXED_TABS < palette_imported.size():
+		return String(palette_imported[tab - PALETTE_FIXED_TABS]["name"])
+	return "Basic"
+
+# [ and ]: step through the current palette's colours.
+func _palette_step(delta: int) -> void:
+	var colors: PackedColorArray = _palette_current_colors()
+	if colors.is_empty():
+		return
+	var i: int = palette_selected_index
+	if i < 0 or i >= colors.size() or not colors[i].is_equal_approx(current_color):
+		i = -1
+		for k in range(colors.size()):
+			if colors[k].is_equal_approx(current_color):
+				i = k
+				break
+	var next_i: int
+	if i < 0:
+		next_i = 0 if delta > 0 else colors.size() - 1
+	else:
+		next_i = posmod(i + delta, colors.size())
+	var c: Color = colors[next_i]
+	current_color = c
+	if color_picker:
+		color_picker.color = c
+	palette_selected_index = next_i
+	if palette_edit_picker and _palette_is_custom_tab():
+		palette_edit_picker.color = c
+	_palette_highlight_current()
+	var sc: ScrollContainer = null
+	if palette_grid:
+		sc = palette_grid.get_parent() as ScrollContainer
+	if sc and next_i < palette_grid.get_child_count():
+		sc.ensure_control_visible(palette_grid.get_child(next_i) as Control)
+
+# ===========================================================================
+# Extras: mirror drawing, tile preview, palette export, replace colour,
+# spritesheet export, unsaved-changes prompt on quit, layout mode.
+#   Scene nodes (all optional, found by name):
+#     MirrorXButton / MirrorYButton   toggle buttons (M / Shift+M)
+#     TilePreviewButton               toggle button (T)
+#     ExportPaletteButton             button
+#     ReplaceColorButton              button (opens ReplaceColorWindow, built if missing)
+#     ExportSpritesheetButton         button, plus optional SpritesheetColumnsSpinBox
+#     LayoutModeButton                toggle button (Ctrl+L)
+#     QuitButton                      button (asks about unsaved changes)
+# ===========================================================================
+
+@export_group("Mirror & Tile Preview")
+@export var mirror_axis_color: Color = Color(0.2, 0.8, 1.0, 0.85)
+## Tint of the 8 copies drawn around the canvas in tile preview.
+@export var tile_preview_tint: Color = Color(1, 1, 1, 0.7)
+
+@export_group("Spritesheet")
+## Frames per row. 0 = all frames in one row.
+@export var spritesheet_columns: int = 0
+## Empty pixels between frames.
+@export var spritesheet_padding: int = 0
+
+@export_group("Layout Mode")
+## Panels that can be dragged around in layout mode (node names).
+@export var draggable_panel_names: PackedStringArray = PackedStringArray(["Frames", "Tools", "LayersMenu", "PaletteMenu"])
+@export var layout_outline_color: Color = Color(0.3, 0.7, 1.0, 0.9)
+
+const LAYOUT_SAVE_PATH := "user://layout.cfg"
+
+var mirror_x_enabled: bool = false
+var mirror_y_enabled: bool = false
+var mirror_x_button: BaseButton
+var mirror_y_button: BaseButton
+var mirror_overlay: Control
+var tile_preview_enabled: bool = false
+var tile_preview_button: BaseButton
+var tile_preview_overlay: Control
+var tile_preview_texture: ImageTexture
+var palette_export_button: BaseButton
+var palette_export_dialog: FileDialog
+var replace_color_button: BaseButton
+var replace_window: Window
+var replace_from_picker: ColorPickerButton
+var replace_to_picker: ColorPickerButton
+var replace_scope_option: OptionButton
+var spritesheet_button: BaseButton
+var spritesheet_columns_spinbox: SpinBox
+var spritesheet_dialog: FileDialog
+var quit_button: BaseButton
+var panel_toggle_buttons: Dictionary = {}  # panel -> its Show checkbox in the options menu
+var layout_edit_mode: bool = false
+var layout_mode_button: BaseButton
+var layout_panels: Array[Control] = []
+var layout_layer: Control
+var layout_overlay: Control
+var layout_home: Dictionary = {}  # panel -> {"parent": Node, "index": int}
+var layout_drag_panel: Control
+var layout_drag_offset: Vector2 = Vector2.ZERO
+var layout_menu: PopupMenu
+var layout_menu_panel: Control
+var layout_menu_button: Control
+var layout_hidden_buttons: Array[Control] = []
+var layout_moved_buttons: Array[Control] = []
+var layout_drag_button: Control
+var layout_drag_button_start: Vector2 = Vector2.ZERO
+var layout_drag_button_moved: bool = false
+var layout_drag_mouse: Vector2 = Vector2.ZERO
+var layout_drop_container: Container
+var layout_drop_index: int = -1
+
+# True for nodes inside lists the script fills itself (they get rebuilt, so moving
+# or hiding things there wouldn't stick).
+func _layout_is_generated(n: Node) -> bool:
+	for c in [palette_grid, frames_list_container, layers_list_container]:
+		if c != null and is_instance_valid(c) and (c == n or (c as Node).is_ancestor_of(n)):
+			return true
+	return false
+
+# --- Moving buttons between menus ---
+
+# A container under `pos` that buttons can be dropped into (the innermost one wins).
+func _layout_update_drop_target(pos: Vector2) -> void:
+	layout_drop_container = null
+	layout_drop_index = -1
+	var btn: Control = layout_drag_button
+	var best: Container = null
+	for node in find_children("*", "Container", true, false):
+		var c := node as Container
+		if c == null or not (c is BoxContainer or c is GridContainer or c is FlowContainer):
+			continue
+		if not c.is_visible_in_tree() or not c.get_global_rect().has_point(pos):
+			continue
+		if c == btn or btn.is_ancestor_of(c) or _layout_is_generated(c):
+			continue
+		if options_menu and options_menu.is_ancestor_of(c):
+			continue
+		if best == null or c.size.x * c.size.y < best.size.x * best.size.y:
+			best = c
+	if best == null:
+		return
+	layout_drop_container = best
+	layout_drop_index = best.get_child_count()
+	var vertical: bool = (best is BoxContainer) and (best as BoxContainer).vertical
+	for child in best.get_children():
+		var cc := child as Control
+		if cc == null or cc == btn or not cc.visible:
+			continue
+		var r: Rect2 = cc.get_global_rect()
+		var before: bool
+		if vertical:
+			before = pos.y < r.get_center().y
+		elif best is HBoxContainer or best is BoxContainer:
+			before = pos.x < r.get_center().x
+		else:
+			# Grid / flow: reading order, row by row.
+			before = pos.y < r.position.y or (pos.y < r.end.y and pos.x < r.get_center().x)
+		if before:
+			layout_drop_index = cc.get_index()
+			break
+
+# A thin bar showing where the dragged button will be inserted (overlay coordinates).
+func _layout_drop_marker_rect() -> Rect2:
+	var c: Container = layout_drop_container
+	var origin: Vector2 = layout_overlay.global_position
+	var vertical: bool = (c is BoxContainer) and (c as BoxContainer).vertical
+	var ref: Control = null
+	var after: bool = false
+	if layout_drop_index >= 0 and layout_drop_index < c.get_child_count():
+		ref = c.get_child(layout_drop_index) as Control
+	if ref == null or ref == layout_drag_button:
+		# Dropping at the end: after the last visible child.
+		for i in range(c.get_child_count() - 1, -1, -1):
+			var cc := c.get_child(i) as Control
+			if cc and cc.visible and cc != layout_drag_button:
+				ref = cc
+				after = true
+				break
+	if ref == null:
+		var cr: Rect2 = c.get_global_rect()
+		return Rect2(cr.position - origin, Vector2(3, cr.size.y)) if not vertical else Rect2(cr.position - origin, Vector2(cr.size.x, 3))
+	var r: Rect2 = ref.get_global_rect()
+	r.position -= origin
+	if vertical:
+		return Rect2(Vector2(r.position.x, (r.end.y if after else r.position.y) - 1.5), Vector2(r.size.x, 3))
+	return Rect2(Vector2((r.end.x if after else r.position.x) - 1.5, r.position.y), Vector2(3, r.size.y))
+
+func _layout_end_button_drag(drop: bool) -> void:
+	var btn: Control = layout_drag_button
+	layout_drag_button = null
+	if drop and layout_drag_button_moved and btn and is_instance_valid(btn) and layout_drop_container:
+		_layout_move_button(btn, layout_drop_container, layout_drop_index)
+		_layout_save()
+	layout_drop_container = null
+	layout_drop_index = -1
+	layout_drag_button_moved = false
+	if layout_overlay:
+		layout_overlay.queue_redraw()
+
+# `index` is where the mouse dropped it among the current children; with
+# `final_index` it is the index the button should end up at (used when loading).
+func _layout_move_button(btn: Control, target: Node, index: int, final_index: bool = false) -> void:
+	var old_parent: Node = btn.get_parent()
+	if not btn.has_meta("layout_orig_path"):
+		# Remember where it started, for "Put all buttons back" and for saving.
+		btn.set_meta("layout_orig_path", _layout_stable_path(btn))
+		btn.set_meta("layout_home_parent", old_parent)
+		btn.set_meta("layout_home_index", btn.get_index())
+	if not final_index and old_parent == target and btn.get_index() < index:
+		index -= 1  # removing it first shifts the later children up
+	old_parent.remove_child(btn)
+	target.add_child(btn)
+	target.move_child(btn, clampi(index, 0, target.get_child_count() - 1))
+	if not layout_moved_buttons.has(btn):
+		layout_moved_buttons.append(btn)
+
+func _layout_put_buttons_back() -> void:
+	# Put back in reverse so earlier positions are restored correctly.
+	for i in range(layout_moved_buttons.size() - 1, -1, -1):
+		var btn: Control = layout_moved_buttons[i]
+		if not is_instance_valid(btn) or not btn.has_meta("layout_home_parent"):
+			continue
+		var home := btn.get_meta("layout_home_parent") as Node
+		if home == null or not is_instance_valid(home):
+			continue
+		btn.get_parent().remove_child(btn)
+		home.add_child(btn)
+		home.move_child(btn, clampi(int(btn.get_meta("layout_home_index")), 0, home.get_child_count() - 1))
+		btn.remove_meta("layout_orig_path")
+		btn.remove_meta("layout_home_parent")
+		btn.remove_meta("layout_home_index")
+	layout_moved_buttons = []
+
+# A path from this node that stays the same whether panels are floating or not
+# (a floating panel is written as if it were still in its original place).
+func _layout_stable_path(n: Node) -> String:
+	var parts: PackedStringArray = []
+	var cur: Node = n
+	while cur != null and cur != self:
+		parts.insert(0, String(cur.name))
+		var parent: Node = cur.get_parent()
+		if parent == layout_layer and layout_home.has(cur):
+			parent = layout_home[cur]["parent"]
+		cur = parent
+	return "/".join(parts)
+
+func _layout_resolve(path: String) -> Node:
+	var n: Node = get_node_or_null(NodePath(path))
+	if n != null:
+		return n
+	for c in layout_layer.get_children():
+		if not layout_home.has(c):
+			continue
+		var prefix: String = _layout_stable_path(c)
+		if path == prefix or path.begins_with(prefix + "/"):
+			return get_node_or_null(NodePath(String(get_path_to(c)) + path.substr(prefix.length())))
+	return null
+
+# The smallest visible button under `pos` (not the layout-mode button itself,
+# so layout mode can always be turned off again).
+func _layout_button_at(pos: Vector2) -> Control:
+	var best: Control = null
+	for node in find_children("*", "BaseButton", true, false):
+		var b := node as BaseButton
+		if b == null or b == layout_mode_button or not b.is_visible_in_tree():
+			continue
+		if options_menu and options_menu.is_ancestor_of(b):
+			continue
+		if _layout_is_generated(b):
+			continue  # palette swatches, frame thumbnails and layer rows are rebuilt by code
+		if not b.get_global_rect().has_point(pos):
+			continue
+		if best == null or b.size.x * b.size.y < best.size.x * best.size.y:
+			best = b
+	return best
+
+func _layout_button_label(b: Control) -> String:
+	var btn := b as Button
+	if btn and btn.text.strip_edges() != "":
+		return btn.text.strip_edges()
+	return String(b.name)
+
+func _layout_prune_hidden_buttons() -> void:
+	var kept: Array[Control] = []
+	for b in layout_hidden_buttons:
+		if is_instance_valid(b) and not b.visible:
+			kept.append(b)
+	layout_hidden_buttons = kept
+
+func _bind_extras() -> void:
+	# Mirror drawing
+	mirror_x_button = _find_named(["MirrorXButton", "MirrorButton", "MirrorHorizontalButton"]) as BaseButton
+	mirror_y_button = _find_named(["MirrorYButton", "MirrorVerticalButton"]) as BaseButton
+	if mirror_x_button:
+		_extras_make_toggle(mirror_x_button)
+		mirror_x_button.toggled.connect(func(on: bool): _set_mirror(on, mirror_y_enabled))
+		_palette_set_tooltip(mirror_x_button, "Mirror left/right (%s)" % _key_name(shortcut_mirror))
+	if mirror_y_button:
+		_extras_make_toggle(mirror_y_button)
+		mirror_y_button.toggled.connect(func(on: bool): _set_mirror(mirror_x_enabled, on))
+		_palette_set_tooltip(mirror_y_button, "Mirror top/bottom (Shift+%s)" % _key_name(shortcut_mirror))
+
+	# Tile preview
+	tile_preview_button = _find_named(["TilePreviewButton", "TileButton"]) as BaseButton
+	if tile_preview_button:
+		_extras_make_toggle(tile_preview_button)
+		tile_preview_button.toggled.connect(_set_tile_preview)
+		_palette_set_tooltip(tile_preview_button, "Tile preview (%s)" % _key_name(shortcut_tile_preview))
+
+	if canvas_layers_root:
+		mirror_overlay = Control.new()
+		mirror_overlay.name = "MirrorAxisOverlay"
+		mirror_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		mirror_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		mirror_overlay.visible = false
+		mirror_overlay.draw.connect(_on_mirror_overlay_draw)
+		canvas_layers_root.add_child(mirror_overlay)
+
+		tile_preview_overlay = Control.new()
+		tile_preview_overlay.name = "TilePreviewOverlay"
+		tile_preview_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		tile_preview_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		tile_preview_overlay.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		tile_preview_overlay.visible = false
+		tile_preview_overlay.draw.connect(_on_tile_preview_draw)
+		canvas_layers_root.add_child(tile_preview_overlay)
+		_sync_layer_visual_order()
+
+	# Palette export
+	palette_export_button = _find_named(["ExportPaletteButton", "PaletteExportButton"]) as BaseButton
+	_connect_pressed(palette_export_button, _on_export_palette_pressed)
+	_palette_set_tooltip(palette_export_button, "Export this palette (.gpl, .hex, .txt, .png)")
+
+	# Replace colour
+	replace_color_button = _find_named(["ReplaceColorButton", "ReplaceColourButton"]) as BaseButton
+	_connect_pressed(replace_color_button, _on_replace_color_pressed)
+	_palette_set_tooltip(replace_color_button, "Replace a colour everywhere")
+
+	# Spritesheet
+	spritesheet_button = _find_named(["ExportSpritesheetButton", "SpritesheetButton", "ExportSpriteSheetButton"]) as BaseButton
+	spritesheet_columns_spinbox = _find_named(["SpritesheetColumnsSpinBox", "SpriteSheetColumnsSpinBox"]) as SpinBox
+	_connect_pressed(spritesheet_button, _on_export_spritesheet_pressed)
+	_palette_set_tooltip(spritesheet_button, "Export all frames as one PNG")
+	if spritesheet_columns_spinbox:
+		spritesheet_columns_spinbox.min_value = 0
+		_palette_set_tooltip(spritesheet_columns_spinbox, "Frames per row (0 = one row)")
+
+	# Unsaved changes on quit
+	quit_button = _find_named(["QuitButton", "ExitButton"]) as BaseButton
+	_connect_pressed(quit_button, _request_quit)
+	if OS.has_feature("web"):
+		# Browsers only allow their own "Leave site?" box, shown when this flag is true.
+		JavaScriptBridge.eval("""
+			window.gddrawHasUnsaved = false;
+			window.addEventListener('beforeunload', function (e) {
+				if (window.gddrawHasUnsaved) { e.preventDefault(); e.returnValue = ''; }
+			});
+		""", true)
+		_sync_web_unsaved_flag()
+	else:
+		get_tree().auto_accept_quit = false
+
+	_bind_layout_mode()
+
+func _extras_make_toggle(btn: BaseButton) -> void:
+	btn.toggle_mode = true
+	btn.focus_mode = Control.FOCUS_NONE
+
+# --- Mirror drawing ------------------------------------------------------------
+
+func _set_mirror(x_on: bool, y_on: bool) -> void:
+	mirror_x_enabled = x_on
+	mirror_y_enabled = y_on
+	if mirror_x_button:
+		mirror_x_button.set_pressed_no_signal(x_on)
+	if mirror_y_button:
+		mirror_y_button.set_pressed_no_signal(y_on)
+	if mirror_overlay:
+		mirror_overlay.visible = x_on or y_on
+		mirror_overlay.queue_redraw()
+
+# The original position plus each mirror (x = 1: flipped left/right, y = 1: flipped top/bottom).
+func _mirror_variants() -> Array[Vector2i]:
+	var out: Array[Vector2i] = [Vector2i.ZERO]
+	if mirror_x_enabled:
+		out.append(Vector2i(1, 0))
+	if mirror_y_enabled:
+		out.append(Vector2i(0, 1))
+	if mirror_x_enabled and mirror_y_enabled:
+		out.append(Vector2i(1, 1))
+	return out
+
+func _mirror_point(p: Vector2i, v: Vector2i) -> Vector2i:
+	return Vector2i(grid_size.x - 1 - p.x if v.x == 1 else p.x, grid_size.y - 1 - p.y if v.y == 1 else p.y)
+
+func _on_mirror_overlay_draw() -> void:
+	var s: Vector2 = mirror_overlay.size
+	if mirror_x_enabled:
+		mirror_overlay.draw_dashed_line(Vector2(s.x * 0.5, 0.0), Vector2(s.x * 0.5, s.y), mirror_axis_color, -1.0, 6.0)
+	if mirror_y_enabled:
+		mirror_overlay.draw_dashed_line(Vector2(0.0, s.y * 0.5), Vector2(s.x, s.y * 0.5), mirror_axis_color, -1.0, 6.0)
+
+# --- Tile preview ----------------------------------------------------------------
+
+func _set_tile_preview(on: bool) -> void:
+	tile_preview_enabled = on
+	if tile_preview_button:
+		tile_preview_button.set_pressed_no_signal(on)
+	if tile_preview_overlay:
+		tile_preview_overlay.visible = on
+	_tile_preview_refresh()
+
+# Called after every composite; copies the flattened drawing into the preview texture.
+func _tile_preview_refresh() -> void:
+	if not tile_preview_enabled or tile_preview_overlay == null or image == null:
+		return
+	if tile_preview_texture == null or tile_preview_texture.get_size() != Vector2(image.get_size()):
+		tile_preview_texture = ImageTexture.create_from_image(image)
+	else:
+		tile_preview_texture.update(image)
+	tile_preview_overlay.queue_redraw()
+
+# Draws the drawing 8 more times around the canvas, like a 3x3 tiled floor.
+func _on_tile_preview_draw() -> void:
+	if tile_preview_texture == null:
+		return
+	var s: Vector2 = tile_preview_overlay.size
+	for ty in range(-1, 2):
+		for tx in range(-1, 2):
+			if tx == 0 and ty == 0:
+				continue
+			var r := Rect2(Vector2(float(tx) * s.x, float(ty) * s.y), s)
+			if checkerboard_texture:
+				tile_preview_overlay.draw_texture_rect(checkerboard_texture, r, false, tile_preview_tint)
+			tile_preview_overlay.draw_texture_rect(tile_preview_texture, r, false, tile_preview_tint)
+
+# --- Palette export --------------------------------------------------------------
+
+func _on_export_palette_pressed() -> void:
+	var colors: PackedColorArray = _palette_current_colors()
+	if colors.is_empty():
+		_show_info_message("Export Palette", "This palette has no colours to export.")
+		return
+	var file_base: String = _palette_current_name().validate_filename().replace(" ", "_")
+	if file_base == "":
+		file_base = "palette"
+	if OS.has_feature("web"):
+		_download_bytes_web(_palette_export_bytes(colors, _palette_current_name(), "gpl"), file_base + ".gpl", "text/plain")
+		return
+	if palette_export_dialog == null:
+		palette_export_dialog = _find_or_create_file_dialog(["ExportPaletteDialog", "SavePaletteDialog"], "ExportPaletteDialog")
+		palette_export_dialog.title = "Export Palette"
+		palette_export_dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+		palette_export_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		palette_export_dialog.filters = PackedStringArray([
+			"*.gpl ; GIMP Palette",
+			"*.hex ; Hex list (Lospec)",
+			"*.txt ; Paint.NET Palette",
+			"*.png ; Image (1 pixel per colour)",
+		])
+		_connect_dialog_only_to(palette_export_dialog, _save_palette_to_path)
+	palette_export_dialog.current_file = file_base + ".gpl"
+	palette_export_dialog.popup_centered_ratio(0.6)
+
+func _save_palette_to_path(path: String) -> void:
+	var ext: String = path.get_extension().to_lower()
+	if not (ext in ["gpl", "hex", "txt", "png"]):
+		path = _ensure_extension(path, "gpl")
+		ext = "gpl"
+	var f := FileAccess.open(path, FileAccess.WRITE)
+	if f == null:
+		_show_info_message("Export Failed", "Could not write %s" % path)
+		return
+	f.store_buffer(_palette_export_bytes(_palette_current_colors(), _palette_current_name(), ext))
+	f.close()
+
+func _palette_export_bytes(colors: PackedColorArray, palette_name: String, ext: String) -> PackedByteArray:
+	match ext:
+		"png":
+			var img := Image.create(maxi(1, colors.size()), 1, false, Image.FORMAT_RGBA8)
+			for i in range(colors.size()):
+				img.set_pixel(i, 0, colors[i])
+			return img.save_png_to_buffer()
+		"hex":
+			var lines: PackedStringArray = []
+			for c in colors:
+				lines.append(c.to_html(false))
+			return ("\n".join(lines) + "\n").to_utf8_buffer()
+		"txt":
+			var txt: String = "; paint.net Palette File\n; %s\n; Colors: %d\n" % [palette_name, colors.size()]
+			for c in colors:
+				txt += "%02X%02X%02X%02X\n" % [c.a8, c.r8, c.g8, c.b8]
+			return txt.to_utf8_buffer()
+	# GIMP .gpl (no alpha in this format)
+	var gpl: String = "GIMP Palette\nName: %s\nColumns: 8\n#\n" % palette_name
+	for c in colors:
+		gpl += "%3d %3d %3d\t#%s\n" % [c.r8, c.g8, c.b8, c.to_html(false)]
+	return gpl.to_utf8_buffer()
+
+# --- Replace colour ----------------------------------------------------------------
+
+func _on_replace_color_pressed() -> void:
+	_ensure_replace_window()
+	if replace_from_picker:
+		replace_from_picker.color = current_color
+	replace_window.popup_centered()
+
+# Uses a Window named ReplaceColorWindow from the scene if there is one (with children
+# ReplaceFromColorPicker, ReplaceToColorPicker, ReplaceScopeOption, ReplaceApplyButton),
+# otherwise builds a small dialog.
+func _ensure_replace_window() -> void:
+	if replace_window != null:
+		return
+	replace_window = _find_named(["ReplaceColorWindow", "ReplaceColorDialog", "ReplaceColorMenu"]) as Window
+	if replace_window != null:
+		replace_from_picker = replace_window.find_child("ReplaceFromColorPicker", true, false) as ColorPickerButton
+		replace_to_picker = replace_window.find_child("ReplaceToColorPicker", true, false) as ColorPickerButton
+		replace_scope_option = replace_window.find_child("ReplaceScopeOption", true, false) as OptionButton
+		var apply_btn := replace_window.find_child("ReplaceApplyButton", true, false) as BaseButton
+		_connect_pressed(apply_btn, _apply_replace_color)
+		if not replace_window.close_requested.is_connected(replace_window.hide):
+			replace_window.close_requested.connect(replace_window.hide)
+	else:
+		var dlg := AcceptDialog.new()
+		dlg.name = "ReplaceColorWindow"
+		dlg.title = "Replace Colour"
+		dlg.ok_button_text = "Replace"
+		var grid := GridContainer.new()
+		grid.columns = 2
+		grid.add_theme_constant_override("h_separation", 10)
+		grid.add_theme_constant_override("v_separation", 6)
+		dlg.add_child(grid)
+		replace_from_picker = _replace_add_picker_row(grid, "From")
+		replace_to_picker = _replace_add_picker_row(grid, "To")
+		var scope_label := Label.new()
+		scope_label.text = "In"
+		grid.add_child(scope_label)
+		replace_scope_option = OptionButton.new()
+		grid.add_child(replace_scope_option)
+		dlg.confirmed.connect(_apply_replace_color)
+		add_child(dlg)
+		replace_window = dlg
+		replace_to_picker.color = Color.WHITE
+	if replace_scope_option and replace_scope_option.item_count == 0:
+		replace_scope_option.add_item("Active layer")
+		replace_scope_option.add_item("All layers (this frame)")
+		replace_scope_option.add_item("All frames")
+		replace_scope_option.select(1)
+	for p in [replace_from_picker, replace_to_picker]:
+		if p:
+			(p as ColorPickerButton).edit_alpha = true
+
+func _replace_add_picker_row(grid: GridContainer, text: String) -> ColorPickerButton:
+	var lbl := Label.new()
+	lbl.text = text
+	grid.add_child(lbl)
+	var picker := ColorPickerButton.new()
+	picker.custom_minimum_size = Vector2(120, 28)
+	grid.add_child(picker)
+	return picker
+
+func _apply_replace_color() -> void:
+	if replace_from_picker == null or replace_to_picker == null:
+		return
+	var from_c: Color = replace_from_picker.color
+	var to_c: Color = replace_to_picker.color
+	var scope: int = replace_scope_option.selected if replace_scope_option else 1
+	if from_c.is_equal_approx(to_c):
+		return
+	_reset_interactions_for_frame_change()
+	var total: int = 0
+
+	# Current frame (live layers): one undo step.
+	var live_targets: Array[Image] = []
+	if scope == 0:
+		var active_img: Image = _get_active_layer_image()
+		if active_img:
+			live_targets.append(active_img)
+	else:
+		for l in layers:
+			var img := l.get("image") as Image
+			if img:
+				live_targets.append(img)
+	var live_count: int = 0
+	for img in live_targets:
+		live_count += _replace_in_image(img, from_c, to_c)
+	if live_count > 0:
+		_composite_layers_to_image()
+		_push_undo_snapshot()
+	total += live_count
+
+	# Other frames: each gets its own undo step, so undo works when you go to that frame.
+	if scope == 2:
+		for fi in range(frames.size()):
+			if fi == current_frame:
+				continue
+			var f: Dictionary = frames[fi]
+			var new_snap: Array[Dictionary] = []
+			var n: int = 0
+			for entry in f.get("layers", []):
+				var d: Dictionary = (entry as Dictionary).duplicate()
+				var src := d.get("image") as Image
+				if src:
+					var img: Image = src.duplicate()
+					n += _replace_in_image(img, from_c, to_c)
+					d["image"] = img
+				new_snap.append(d)
+			if n == 0:
+				continue
+			total += n
+			f["layers"] = new_snap
+			var u: Array[Array] = f["undo"]
+			u.append(_duplicate_snapshot(new_snap))
+			var empty_redo: Array[Array] = []
+			f["redo"] = empty_redo
+			f["thumb"] = ImageTexture.create_from_image(_composite_snapshot(new_snap))
+		_rebuild_frames_ui()
+		_mark_dirty()
+
+	palette_used_dirty = true
+	if total == 0:
+		_show_info_message("Replace Colour", "No pixels of that colour were found.")
+
+# Swaps every pixel of `from_c` for `to_c` (exact match; a fully transparent "from"
+# matches every transparent pixel). Returns how many pixels changed.
+func _replace_in_image(img: Image, from_c: Color, to_c: Color) -> int:
+	if img.get_format() != Image.FORMAT_RGBA8:
+		img.convert(Image.FORMAT_RGBA8)
+	var data: PackedByteArray = img.get_data()
+	var fr: int = from_c.r8
+	var fg: int = from_c.g8
+	var fb: int = from_c.b8
+	var fa: int = from_c.a8
+	var any_clear: bool = fa == 0
+	var count: int = 0
+	var i: int = 0
+	var n: int = data.size()
+	while i < n:
+		var hit: bool
+		if any_clear:
+			hit = data[i + 3] == 0
+		else:
+			hit = data[i] == fr and data[i + 1] == fg and data[i + 2] == fb and data[i + 3] == fa
+		if hit:
+			data[i] = to_c.r8
+			data[i + 1] = to_c.g8
+			data[i + 2] = to_c.b8
+			data[i + 3] = to_c.a8
+			count += 1
+		i += 4
+	if count > 0:
+		img.set_data(img.get_width(), img.get_height(), false, Image.FORMAT_RGBA8, data)
+	return count
+
+func _duplicate_snapshot(snap: Array) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for entry in snap:
+		var d: Dictionary = (entry as Dictionary).duplicate()
+		var img := d.get("image") as Image
+		if img:
+			d["image"] = img.duplicate()
+		out.append(d)
+	return out
+
+# --- Spritesheet export --------------------------------------------------------------
+
+func _on_export_spritesheet_pressed() -> void:
+	if is_playing:
+		_stop_playback()
+	if is_drawing_line:
+		_cancel_shape_drag()
+	if OS.has_feature("web"):
+		_export_image_web(_build_spritesheet(), "spritesheet.png")
+		return
+	if spritesheet_dialog == null:
+		spritesheet_dialog = _find_or_create_file_dialog(["SaveSpritesheetDialog", "ExportSpritesheetDialog"], "SaveSpritesheetDialog")
+		spritesheet_dialog.title = "Export Spritesheet"
+		spritesheet_dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+		spritesheet_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		spritesheet_dialog.filters = PackedStringArray(["*.png ; PNG Image"])
+		spritesheet_dialog.current_file = "spritesheet.png"
+		_connect_dialog_only_to(spritesheet_dialog, _save_spritesheet_to_path)
+	spritesheet_dialog.popup_centered_ratio(0.6)
+
+func _save_spritesheet_to_path(path: String) -> void:
+	path = _ensure_extension(path, "png")
+	if _build_spritesheet().save_png(path) != OK:
+		_show_info_message("Export Failed", "Could not write %s" % path)
+
+# All frames side by side (or in rows of N), left to right, top to bottom.
+func _build_spritesheet() -> Image:
+	_composite_layers_to_image()
+	var count: int = maxi(1, frames.size())
+	var cols: int = int(spritesheet_columns_spinbox.value) if spritesheet_columns_spinbox else spritesheet_columns
+	if cols <= 0 or cols > count:
+		cols = count
+	var rows: int = int(ceil(float(count) / float(cols)))
+	var pad: int = maxi(0, spritesheet_padding)
+	var w: int = grid_size.x
+	var h: int = grid_size.y
+	var sheet := Image.create(cols * w + (cols - 1) * pad, rows * h + (rows - 1) * pad, false, Image.FORMAT_RGBA8)
+	sheet.fill(Color(0, 0, 0, 0))
+	for i in range(count):
+		var frame_img: Image = _frame_composite(i) if not frames.is_empty() else image.duplicate()
+		if frame_img.get_format() != Image.FORMAT_RGBA8:
+			frame_img.convert(Image.FORMAT_RGBA8)
+		var row: int = int(float(i) / float(cols))
+		var cell := Vector2i((i % cols) * (w + pad), row * (h + pad))
+		sheet.blit_rect(frame_img, Rect2i(Vector2i.ZERO, Vector2i(w, h)), cell)
+	return sheet
+
+# --- Unsaved changes on quit -------------------------------------------------------
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		_request_quit()
+
+func _unsaved_document_titles() -> Array[String]:
+	var out: Array[String] = []
+	if documents.is_empty():
+		if doc_dirty:
+			out.append(doc_title)
+		return out
+	for i in range(documents.size()):
+		if i == current_doc:
+			if doc_dirty:
+				out.append(doc_title)
+		elif bool(documents[i].get("dirty", false)):
+			out.append(String(documents[i].get("title", "Untitled")))
+	return out
+
+func _request_quit() -> void:
+	var unsaved: Array[String] = _unsaved_document_titles()
+	if unsaved.is_empty():
+		get_tree().quit()
+		return
+	_show_confirm_warning("quit", "Unsaved Changes",
+		"These drawings have unsaved changes:\n  • %s\n\nQuit anyway?" % "\n  • ".join(unsaved))
+
+func _sync_web_unsaved_flag() -> void:
+	if not OS.has_feature("web"):
+		return
+	JavaScriptBridge.eval("window.gddrawHasUnsaved = %s;" % ("true" if not _unsaved_document_titles().is_empty() else "false"), true)
+
+# --- Layout mode: drag panels around, right-click to hide -----------------------------
+
+func _bind_layout_mode() -> void:
+	layout_mode_button = _find_named(["LayoutModeButton", "EditLayoutButton"]) as BaseButton
+	if layout_mode_button:
+		_extras_make_toggle(layout_mode_button)
+		layout_mode_button.toggled.connect(_set_layout_edit_mode)
+		_palette_set_tooltip(layout_mode_button, "Layout mode: drag panels, right-click to hide (Ctrl+%s)" % _key_name(shortcut_layout_mode))
+	layout_panels = []
+	for panel_name in draggable_panel_names:
+		var c := _find_named([String(panel_name)]) as Control
+		if c != null and c != self:
+			layout_panels.append(c)
+
+	# Floating panels live on this full-screen layer, above the normal layout.
+	layout_layer = Control.new()
+	layout_layer.name = "FloatingPanels"
+	layout_layer.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	layout_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(layout_layer)
+	layout_overlay = Control.new()
+	layout_overlay.name = "LayoutModeOverlay"
+	layout_overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	layout_overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	layout_overlay.visible = false
+	layout_overlay.draw.connect(_on_layout_overlay_draw)
+	add_child(layout_overlay)
+	layout_menu = PopupMenu.new()
+	layout_menu.name = "LayoutModeMenu"
+	layout_menu.id_pressed.connect(_on_layout_menu_id_pressed)
+	add_child(layout_menu)
+	_layout_load.call_deferred()
+
+func _set_layout_edit_mode(on: bool) -> void:
+	layout_edit_mode = on
+	layout_drag_panel = null
+	layout_drag_button = null
+	layout_drop_container = null
+	if layout_mode_button:
+		layout_mode_button.set_pressed_no_signal(on)
+	if layout_overlay:
+		layout_overlay.visible = on
+		layout_overlay.queue_redraw()
+	if not on:
+		_layout_save()
+
+func _input(event: InputEvent) -> void:
+	if not layout_edit_mode:
+		return
+	var key := event as InputEventKey
+	if key and key.pressed and not key.echo and key.keycode == KEY_ESCAPE:
+		if layout_drag_button:
+			_layout_end_button_drag(false)  # Esc mid-drag just cancels the button move
+		else:
+			_set_layout_edit_mode(false)
+		get_viewport().set_input_as_handled()
+		return
+	var mb := event as InputEventMouseButton
+	if mb:
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			if mb.pressed:
+				# Drag a button to move it to another menu; drag a panel's background
+				# (or Shift+drag anywhere on it) to move the whole panel.
+				var btn: Control = null if mb.shift_pressed else _layout_button_at(mb.position)
+				var p: Control = _layout_panel_at(mb.position)
+				if btn:
+					layout_drag_button = btn
+					layout_drag_button_start = mb.position
+					layout_drag_button_moved = false
+					layout_drag_offset = mb.position - btn.global_position
+					get_viewport().set_input_as_handled()
+				elif p:
+					_layout_float(p)
+					layout_drag_panel = p
+					layout_drag_offset = mb.position - p.global_position
+					layout_layer.move_child(p, layout_layer.get_child_count() - 1)
+					get_viewport().set_input_as_handled()
+			elif layout_drag_button:
+				_layout_end_button_drag(true)
+				get_viewport().set_input_as_handled()
+			elif layout_drag_panel:
+				layout_drag_panel = null
+				_layout_save()
+				get_viewport().set_input_as_handled()
+		elif mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
+			layout_menu_panel = _layout_panel_at(mb.position)
+			layout_menu_button = _layout_button_at(mb.position)
+			_layout_show_menu(mb.position)
+			get_viewport().set_input_as_handled()
+		elif _layout_panel_at(mb.position):
+			get_viewport().set_input_as_handled()  # no scrolling/clicking panels in layout mode
+		return
+	var mm := event as InputEventMouseMotion
+	if mm and layout_drag_button:
+		layout_drag_mouse = mm.position
+		if mm.position.distance_to(layout_drag_button_start) > 6.0:
+			layout_drag_button_moved = true
+		if layout_drag_button_moved:
+			_layout_update_drop_target(mm.position)
+		layout_overlay.queue_redraw()
+		get_viewport().set_input_as_handled()
+		return
+	if mm and layout_drag_panel:
+		var vp: Vector2 = get_viewport_rect().size
+		var pos: Vector2 = mm.position - layout_drag_offset
+		var sz: Vector2 = layout_drag_panel.size
+		pos.x = clampf(pos.x, 40.0 - sz.x, vp.x - 40.0)
+		pos.y = clampf(pos.y, 0.0, vp.y - 24.0)
+		layout_drag_panel.global_position = pos
+		layout_overlay.queue_redraw()
+		get_viewport().set_input_as_handled()
+
+# The draggable panel under `pos`: floating ones on top first, otherwise the smallest hit.
+func _layout_panel_at(pos: Vector2) -> Control:
+	for i in range(layout_layer.get_child_count() - 1, -1, -1):
+		var c := layout_layer.get_child(i) as Control
+		if c and layout_panels.has(c) and c.is_visible_in_tree() and c.get_global_rect().has_point(pos):
+			return c
+	var best: Control = null
+	for c in layout_panels:
+		if not is_instance_valid(c) or not c.is_visible_in_tree() or not c.get_global_rect().has_point(pos):
+			continue
+		if best == null or c.size.x * c.size.y < best.size.x * best.size.y:
+			best = c
+	return best
+
+# Takes a panel out of its container so it can sit anywhere.
+func _layout_float(p: Control) -> void:
+	if p.get_parent() == layout_layer:
+		return
+	if not layout_home.has(p):
+		layout_home[p] = {"parent": p.get_parent(), "index": p.get_index()}
+	var gp: Vector2 = p.global_position
+	var sz: Vector2 = p.size
+	p.get_parent().remove_child(p)
+	layout_layer.add_child(p)
+	p.set_anchors_preset(Control.PRESET_TOP_LEFT)
+	p.global_position = gp
+	p.size = sz
+
+# Puts a floating panel back where it was in the scene.
+func _layout_dock(p: Control) -> void:
+	if p.get_parent() != layout_layer or not layout_home.has(p):
+		return
+	var home: Dictionary = layout_home[p]
+	var parent := home["parent"] as Node
+	if parent == null or not is_instance_valid(parent):
+		return
+	layout_layer.remove_child(p)
+	parent.add_child(p)
+	parent.move_child(p, mini(int(home["index"]), parent.get_child_count() - 1))
+
+func _layout_hide(p: Control) -> void:
+	p.visible = false
+	if panel_toggle_buttons.has(p):
+		(panel_toggle_buttons[p] as BaseButton).set_pressed_no_signal(false)
+
+func _layout_show_menu(pos: Vector2) -> void:
+	layout_menu.clear()
+	if layout_menu_button:
+		layout_menu.add_item("Hide button \"%s\"" % _layout_button_label(layout_menu_button), 5)
+	if layout_menu_panel:
+		layout_menu.add_item("Hide %s" % layout_menu_panel.name, 0)
+		if layout_menu_panel.get_parent() == layout_layer:
+			layout_menu.add_item("Put %s back" % layout_menu_panel.name, 1)
+		layout_menu.add_separator()
+	elif layout_menu_button:
+		layout_menu.add_separator()
+	layout_menu.add_item("Show all panels", 2)
+	_layout_prune_hidden_buttons()
+	if layout_hidden_buttons.is_empty():
+		layout_menu.add_item("Show all buttons", 6)
+	else:
+		layout_menu.add_item("Show all buttons (%d hidden)" % layout_hidden_buttons.size(), 6)
+	if not layout_moved_buttons.is_empty():
+		layout_menu.add_item("Put all buttons back (%d moved)" % layout_moved_buttons.size(), 7)
+	layout_menu.add_item("Reset all panels", 3)
+	layout_menu.add_item("Done (exit layout mode)", 4)
+	layout_menu.reset_size()
+	layout_menu.popup_on_parent(Rect2i(Vector2i(pos), Vector2i.ZERO))
+
+func _on_layout_menu_id_pressed(id: int) -> void:
+	var p: Control = layout_menu_panel
+	match id:
+		0:
+			if p:
+				_layout_hide(p)
+		1:
+			if p:
+				_layout_dock(p)
+		2:
+			for c in layout_panels:
+				if is_instance_valid(c):
+					c.visible = true
+					if panel_toggle_buttons.has(c):
+						(panel_toggle_buttons[c] as BaseButton).set_pressed_no_signal(true)
+		3:
+			for c in layout_panels:
+				if is_instance_valid(c):
+					_layout_dock(c)
+		4:
+			_set_layout_edit_mode(false)
+		5:
+			var b: Control = layout_menu_button
+			if b and is_instance_valid(b):
+				b.visible = false
+				if not layout_hidden_buttons.has(b):
+					layout_hidden_buttons.append(b)
+		6:
+			for b in layout_hidden_buttons:
+				if is_instance_valid(b):
+					b.visible = true
+			layout_hidden_buttons = []
+		7:
+			_layout_put_buttons_back()
+	_layout_save()
+	if layout_overlay:
+		layout_overlay.queue_redraw()
+
+func _on_layout_overlay_draw() -> void:
+	var font: Font = ThemeDB.fallback_font
+	var origin: Vector2 = layout_overlay.global_position
+	for c in layout_panels:
+		if not is_instance_valid(c) or not c.is_visible_in_tree():
+			continue
+		var r: Rect2 = c.get_global_rect()
+		r.position -= origin
+		layout_overlay.draw_rect(r, Color(layout_outline_color, 0.12), true)
+		layout_overlay.draw_rect(r, layout_outline_color, false, 2.0)
+		layout_overlay.draw_string(font, r.position + Vector2(6, 18), String(c.name), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, layout_outline_color)
+	# Button being dragged: where it will land, plus a ghost under the mouse.
+	if layout_drag_button and layout_drag_button_moved and is_instance_valid(layout_drag_button):
+		if layout_drop_container and is_instance_valid(layout_drop_container):
+			var cr: Rect2 = layout_drop_container.get_global_rect()
+			cr.position -= origin
+			layout_overlay.draw_rect(cr, Color(1, 1, 1, 0.6), false, 1.0)
+			layout_overlay.draw_rect(_layout_drop_marker_rect(), Color.WHITE, true)
+		var ghost := Rect2(layout_drag_mouse - layout_drag_offset - origin, layout_drag_button.size)
+		layout_overlay.draw_rect(ghost, Color(layout_outline_color, 0.35), true)
+		layout_overlay.draw_rect(ghost, layout_outline_color, false, 2.0)
+		layout_overlay.draw_string(font, ghost.position + Vector2(4, minf(ghost.size.y - 4.0, 16.0)), _layout_button_label(layout_drag_button), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color.WHITE)
+	var hint: String = "Layout mode: drag a button to another menu, drag a panel's background (or Shift+drag) to move the panel, right-click to hide, Esc when done"
+	layout_overlay.draw_string(font, Vector2(12, layout_overlay.size.y - 12), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, layout_outline_color)
+
+func _layout_save() -> void:
+	if layout_layer == null:
+		return
+	var cfg := ConfigFile.new()
+	for c in layout_layer.get_children():
+		var p := c as Control
+		if p and layout_panels.has(p):
+			cfg.set_value("floating", String(p.name), {"pos": p.global_position, "size": p.size})
+	# Moved buttons: where each started and which container it is in now.
+	var moved: Array = []
+	for b in layout_moved_buttons:
+		if is_instance_valid(b) and b.has_meta("layout_orig_path"):
+			moved.append({"orig": String(b.get_meta("layout_orig_path")), "parent": _layout_stable_path(b.get_parent()), "index": b.get_index()})
+	cfg.set_value("buttons", "moved", moved)
+	_layout_prune_hidden_buttons()
+	var hidden_paths: Array = []
+	for b in layout_hidden_buttons:
+		hidden_paths.append(_layout_stable_path(b))
+	cfg.set_value("buttons", "hidden", hidden_paths)
+	cfg.save(LAYOUT_SAVE_PATH)
+
+func _layout_load() -> void:
+	var cfg := ConfigFile.new()
+	if cfg.load(LAYOUT_SAVE_PATH) != OK:
+		return
+	# Order matters: panels first, then moved buttons, then hidden buttons.
+	if cfg.has_section("floating"):
+		_layout_load_floating(cfg)
+	var moved: Array = cfg.get_value("buttons", "moved", [])
+	moved.sort_custom(func(a, b): return int(a.get("index", 0)) < int(b.get("index", 0)))
+	for entry in moved:
+		if not (entry is Dictionary):
+			continue
+		var btn := _layout_resolve(String(entry.get("orig", ""))) as Control
+		var target := _layout_resolve(String(entry.get("parent", ""))) as Container
+		if btn == null or target == null or btn == target or btn.is_ancestor_of(target):
+			continue
+		_layout_move_button(btn, target, int(entry.get("index", 0)), true)
+		btn.set_meta("layout_orig_path", String(entry.get("orig", "")))
+	layout_hidden_buttons = []
+	for path_text in cfg.get_value("buttons", "hidden", []):
+		var b := _layout_resolve(String(path_text)) as Control
+		if b and b != layout_mode_button:
+			b.visible = false
+			layout_hidden_buttons.append(b)
+
+func _layout_load_floating(cfg: ConfigFile) -> void:
+	var vp: Vector2 = get_viewport_rect().size
+	for key in cfg.get_section_keys("floating"):
+		var d = cfg.get_value("floating", key, {})
+		if not (d is Dictionary):
+			continue
+		for p in layout_panels:
+			if is_instance_valid(p) and String(p.name) == key:
+				_layout_float(p)
+				var sz: Vector2 = d.get("size", p.size)
+				var pos: Vector2 = d.get("pos", p.global_position)
+				p.size = sz
+				p.global_position = Vector2(clampf(pos.x, 40.0 - sz.x, vp.x - 40.0), clampf(pos.y, 0.0, vp.y - 24.0))
+				break
