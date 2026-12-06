@@ -1,5 +1,14 @@
 extends Control
 
+const PROJECT_FILE_EXTENSION: String = "gddraw"
+const PROJECT_FORMAT_ID: String = "gddraw"
+const PROJECT_FORMAT_VERSION: int = 1
+const PROJECT_MAX_SIZE: int = 4096
+const IMPORT_SCALE_STEP: float = 1.1  # size change per mouse-wheel notch in the import menu
+const VIEW_ZOOM_STEP: float = 1.15     # canvas zoom per mouse-wheel notch
+const VIEW_ZOOM_MIN: float = 0.25
+const VIEW_ZOOM_MAX: float = 32.0
+const VIEW_MIN_VISIBLE_PX: float = 32.0
 
 enum ResizeAnchor {
 	CENTER,
@@ -60,6 +69,10 @@ enum ResizeAnchor {
 @export var shortcut_eraser: Key = KEY_E
 @export var shortcut_eyedropper: Key = KEY_I
 @export var shortcut_line: Key = KEY_L
+@export var shortcut_rectangle: Key = KEY_R
+@export var shortcut_circle: Key = KEY_C
+@export var shortcut_reset_view: Key = KEY_0
+@export var shortcut_drag: Key = KEY_V
 @export var shortcut_fill: Key = KEY_F
 @export var shortcut_toggle_grid: Key = KEY_G
 @export var shortcut_clear_canvas: Key = KEY_DELETE
@@ -69,12 +82,18 @@ enum ResizeAnchor {
 
 var active_tool: String = "draw"
 var current_color: Color = Color.BLACK
+# Interior colour for rectangles and circles. Alpha 0 = outline only (no fill).
+var fill_color: Color = Color(0, 0, 0, 0)
 var is_drawing: bool = false
 var is_temp_erasing: bool = false
 var is_drawing_line: bool = false
 var last_pixel: Vector2i = Vector2i(-1, -1)
 var line_start: Vector2i = Vector2i(-1, -1)
 var line_current: Vector2i = Vector2i(-1, -1)
+var shape_raw_end: Vector2i = Vector2i(-1, -1)
+var shape_is_erase: bool = false
+# Preview tint shown while right-dragging an erase rectangle/circle.
+var shape_erase_preview_color: Color = Color(1.0, 0.25, 0.25, 0.6)
 
 var pending_confirm_action: String = ""
 var pending_resize_size: Vector2i = Vector2i(-1, -1)
@@ -96,6 +115,7 @@ var undo_stack: Array[Array] = []
 var redo_stack: Array[Array] = []
 
 var color_picker: ColorPickerButton
+var fill_color_picker: ColorPickerButton
 var clear_button: Button
 var export_button: Button
 var export_layer_button: BaseButton
@@ -118,6 +138,45 @@ var draw_button: BaseButton
 var eraser_button: BaseButton
 var eyedropper_button: BaseButton
 var line_button: BaseButton
+var rectangle_button: BaseButton
+var circle_button: BaseButton
+var save_project_button: BaseButton
+var open_project_button: BaseButton
+var project_save_dialog: FileDialog
+var project_open_dialog: FileDialog
+var png_import_dialog: FileDialog
+var import_png_button: BaseButton
+var recenter_view_button: BaseButton
+var web_import_callback: JavaScriptObject
+
+# Drag (move layer) tool state
+var drag_button: BaseButton
+var is_moving_layer: bool = false
+var move_source: Image
+var move_start_mouse: Vector2i = Vector2i.ZERO
+var move_offset: Vector2i = Vector2i.ZERO
+
+# View zoom / pan state
+var view_zoom: float = 1.0
+var view_pan: Vector2 = Vector2.ZERO
+var view_panning: bool = false
+var view_pan_last_mouse: Vector2 = Vector2.ZERO
+
+# Import placement state
+var import_active: bool = false
+var import_source: Image
+var import_scaled: Image
+var import_scale: float = 1.0
+var import_pos: Vector2i = Vector2i.ZERO
+var import_layer_name: String = ""
+var import_dragging: bool = false
+var import_drag_offset: Vector2i = Vector2i.ZERO
+var import_panel: PanelContainer
+var import_size_label: Label
+var info_dialog: AcceptDialog
+var last_project_path: String = ""
+var pending_project_text: String = ""
+var web_open_callback: JavaScriptObject
 var paint_button: BaseButton
 
 var layer_row_buttons: Array[Button] = []
@@ -154,6 +213,16 @@ func _capture_base_canvas_extent() -> void:
 	var parent_ctrl := canvas_layers_root.get_parent() as Control
 	if parent_ctrl != null and not parent_ctrl.resized.is_connected(_update_canvas_aspect_ratio):
 		parent_ctrl.resized.connect(_update_canvas_aspect_ratio)
+	if parent_ctrl != null:
+		# View zoom/pan: keep the zoomed canvas from drawing over the toolbars and side panels,
+		# and let the empty area around the canvas receive wheel / middle-mouse input too.
+		parent_ctrl.clip_contents = true
+		parent_ctrl.mouse_filter = Control.MOUSE_FILTER_PASS
+		if not parent_ctrl.gui_input.is_connected(_on_canvas_container_gui_input):
+			parent_ctrl.gui_input.connect(_on_canvas_container_gui_input)
+		# Containers re-centre their children whenever they re-sort; re-apply zoom/pan afterwards.
+		if parent_ctrl is Container and not (parent_ctrl as Container).sort_children.is_connected(_apply_view_transform):
+			(parent_ctrl as Container).sort_children.connect(_apply_view_transform)
 
 func _update_canvas_aspect_ratio() -> void:
 	if canvas_layers_root == null or grid_size.x <= 0 or grid_size.y <= 0:
@@ -183,11 +252,110 @@ func _update_canvas_aspect_ratio() -> void:
 		target_w = target_h * aspect
 
 	var target_size := Vector2(maxf(16.0, round(target_w)), maxf(16.0, round(target_h)))
+	# custom_minimum_size stays at the unzoomed "fit" size so the surrounding layout never grows;
+	# the zoomed size/position is applied on top by _apply_view_transform().
 	canvas_layers_root.custom_minimum_size = target_size
 	canvas_layers_root.size = target_size
+	_apply_view_transform()
 
 	if grid_overlay:
 		grid_overlay.queue_redraw()
+
+# ---------------------------------------------------------------------------
+# View zoom (mouse wheel) and pan (middle mouse drag)
+# ---------------------------------------------------------------------------
+
+func _apply_view_transform() -> void:
+	if canvas_layers_root == null:
+		return
+	var base: Vector2 = canvas_layers_root.custom_minimum_size
+	if base.x <= 0.0 or base.y <= 0.0:
+		return
+	var zoomed: Vector2 = (base * view_zoom).round()
+	canvas_layers_root.size = zoomed
+	var parent_ctrl := canvas_layers_root.get_parent() as Control
+	if parent_ctrl != null:
+		var centered: Vector2 = (parent_ctrl.size - zoomed) * 0.5
+		# Keep at least VIEW_MIN_VISIBLE_PX of the canvas on screen so it can't be lost.
+		var pos: Vector2 = centered + view_pan
+		pos.x = clampf(pos.x, VIEW_MIN_VISIBLE_PX - zoomed.x, parent_ctrl.size.x - VIEW_MIN_VISIBLE_PX)
+		pos.y = clampf(pos.y, VIEW_MIN_VISIBLE_PX - zoomed.y, parent_ctrl.size.y - VIEW_MIN_VISIBLE_PX)
+		view_pan = pos - centered
+		canvas_layers_root.position = pos.round()
+	if grid_overlay:
+		grid_overlay.queue_redraw()
+	if pixel_canvas:
+		pixel_canvas.queue_redraw()
+
+# Zooms so the canvas point under `mouse_in_parent` stays under the cursor.
+func _zoom_view_at(factor: float, mouse_in_parent: Vector2) -> void:
+	if canvas_layers_root == null:
+		return
+	var parent_ctrl := canvas_layers_root.get_parent() as Control
+	var base: Vector2 = canvas_layers_root.custom_minimum_size
+	if parent_ctrl == null or base.x <= 0.0 or base.y <= 0.0:
+		return
+	var new_zoom: float = clampf(view_zoom * factor, VIEW_ZOOM_MIN, VIEW_ZOOM_MAX)
+	if absf(new_zoom - 1.0) < 0.03:
+		new_zoom = 1.0  # easy to land back on the default size
+	if is_equal_approx(new_zoom, view_zoom):
+		return
+	var old_size: Vector2 = canvas_layers_root.size
+	var old_pos: Vector2 = canvas_layers_root.position
+	var frac: Vector2 = (mouse_in_parent - old_pos) / old_size
+	var new_size: Vector2 = (base * new_zoom).round()
+	var new_pos: Vector2 = mouse_in_parent - frac * new_size
+	view_pan = new_pos - (parent_ctrl.size - new_size) * 0.5
+	view_zoom = new_zoom
+	_apply_view_transform()
+
+# Recenter button: moves the canvas back to the middle and resets zoom to 100%
+# (same as the 0 key).
+func _recenter_view() -> void:
+	_reset_view()
+
+func _reset_view() -> void:
+	view_zoom = 1.0
+	view_pan = Vector2.ZERO
+	view_panning = false
+	_apply_view_transform()
+
+# Shared by the canvas and the empty area around it. Returns true if the event was used.
+func _handle_view_input(event: InputEvent) -> bool:
+	if canvas_layers_root == null:
+		return false
+	var parent_ctrl := canvas_layers_root.get_parent() as Control
+	if parent_ctrl == null:
+		return false
+	var mouse_in_parent: Vector2 = parent_ctrl.get_local_mouse_position()
+
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			# In the import menu the wheel resizes the image; hold Ctrl to zoom the view instead.
+			if import_active and not mb.ctrl_pressed:
+				return false
+			if mb.pressed:
+				var steps: float = mb.factor if mb.factor > 0.0 else 1.0
+				var factor: float = pow(VIEW_ZOOM_STEP, steps)
+				_zoom_view_at(factor if mb.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0 / factor, mouse_in_parent)
+			return true
+		if mb.button_index == MOUSE_BUTTON_MIDDLE:
+			view_panning = mb.pressed
+			view_pan_last_mouse = mouse_in_parent
+			return true
+	elif event is InputEventMouseMotion and view_panning:
+		view_pan += mouse_in_parent - view_pan_last_mouse
+		view_pan_last_mouse = mouse_in_parent
+		_apply_view_transform()
+		return true
+	return false
+
+func _on_canvas_container_gui_input(event: InputEvent) -> void:
+	if _handle_view_input(event):
+		var parent_ctrl := canvas_layers_root.get_parent() as Control
+		if parent_ctrl:
+			parent_ctrl.accept_event()
 
 func _resolve_nodes() -> void:
 	color_picker = _find_first([
@@ -323,6 +491,16 @@ func _resolve_nodes() -> void:
 		"VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/LineButton",
 		"Workspace/HBoxContainer/PanelContainer/VBoxContainer/LineButton"
 	]) as BaseButton
+	rectangle_button = _find_first([
+		"VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/GridContainer/RectangleButton",
+		"VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/RectangleButton",
+		"Workspace/HBoxContainer/PanelContainer/VBoxContainer/RectangleButton"
+	]) as BaseButton
+	circle_button = _find_first([
+		"VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/GridContainer/CircleButton",
+		"VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/CircleButton",
+		"Workspace/HBoxContainer/PanelContainer/VBoxContainer/CircleButton"
+	]) as BaseButton
 	paint_button = _find_first([
 		"VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/GridContainer/PaintTool",
 		"VBoxContainer/Workspace/HBoxContainer/PanelContainer/VBoxContainer/painttool",
@@ -346,6 +524,27 @@ func _resolve_nodes() -> void:
 		eyedropper_button = find_child("EyedropperButton", true, false) as BaseButton
 	if line_button == null:
 		line_button = find_child("LineButton", true, false) as BaseButton
+	if rectangle_button == null:
+		rectangle_button = find_child("RectangleButton", true, false) as BaseButton
+	if rectangle_button == null:
+		rectangle_button = find_child("RectButton", true, false) as BaseButton
+	if circle_button == null:
+		circle_button = find_child("CircleButton", true, false) as BaseButton
+	for drag_name in ["DragButton", "MoveButton", "DragTool", "MoveTool"]:
+		if drag_button == null:
+			drag_button = find_child(drag_name, true, false) as BaseButton
+	for save_name in ["SaveButton", "SaveProjectButton", "SaveGDDRAWButton", "SaveGddrawButton"]:
+		if save_project_button == null:
+			save_project_button = find_child(save_name, true, false) as BaseButton
+	for open_name in ["LoadButton", "OpenButton", "LoadGDDRAWButton", "LoadGddrawButton", "OpenProjectButton"]:
+		if open_project_button == null:
+			open_project_button = find_child(open_name, true, false) as BaseButton
+	for recenter_name in ["RecenterButton", "RecenterViewButton", "CenterViewButton"]:
+		if recenter_view_button == null:
+			recenter_view_button = find_child(recenter_name, true, false) as BaseButton
+	for import_name in ["ImportButton", "ImportPngButton", "LoadPngButton"]:
+		if import_png_button == null:
+			import_png_button = find_child(import_name, true, false) as BaseButton
 	if paint_button == null:
 		paint_button = find_child("PaintTool", true, false) as BaseButton
 	if paint_button == null:
@@ -378,6 +577,13 @@ func _resolve_nodes() -> void:
 		checkerboard = find_child("Checkerboard", true, false) as TextureRect
 	if color_picker == null:
 		color_picker = find_child("ColorPickerButton", true, false) as ColorPickerButton
+	# Second picker: interior fill colour for rectangles and circles. "ColorPickerButton2" is the name Godot
+	# gives a duplicated ColorPickerButton.
+	for fill_picker_name in ["FillColorPickerButton", "FillColorPicker", "FillColorButton", "ColorPickerButton2"]:
+		if fill_color_picker == null:
+			var found_picker := find_child(fill_picker_name, true, false) as ColorPickerButton
+			if found_picker != null and found_picker != color_picker:
+				fill_color_picker = found_picker
 
 	if canvas_layers_root == null and pixel_canvas != null:
 		canvas_layers_root = pixel_canvas.get_parent() as Control
@@ -962,11 +1168,16 @@ func _on_confirm_dialog_confirmed() -> void:
 	var action: String = pending_confirm_action
 	var target_size: Vector2i = pending_resize_size
 	var remove_idx: int = pending_remove_layer_index
+	var project_text: String = pending_project_text
 	pending_confirm_action = ""
 	pending_resize_size = Vector2i(-1, -1)
 	pending_remove_layer_index = -1
+	pending_project_text = ""
 
 	match action:
+		"open_project":
+			if project_text != "":
+				_load_project_from_text(project_text)
 		"clear":
 			_perform_clear_canvas()
 		"resize":
@@ -980,6 +1191,7 @@ func _on_confirm_dialog_canceled() -> void:
 	pending_confirm_action = ""
 	pending_resize_size = Vector2i(-1, -1)
 	pending_remove_layer_index = -1
+	pending_project_text = ""
 	_sync_resize_inputs()
 
 func _find_first(paths: Array[String]) -> Node:
@@ -1191,6 +1403,18 @@ func _setup_ui() -> void:
 		line_button.toggle_mode = true
 		if not line_button.toggled.is_connected(_on_line_button_toggled):
 			line_button.toggled.connect(_on_line_button_toggled)
+	if rectangle_button:
+		rectangle_button.toggle_mode = true
+		if not rectangle_button.toggled.is_connected(_on_rectangle_button_toggled):
+			rectangle_button.toggled.connect(_on_rectangle_button_toggled)
+	if circle_button:
+		circle_button.toggle_mode = true
+		if not circle_button.toggled.is_connected(_on_circle_button_toggled):
+			circle_button.toggled.connect(_on_circle_button_toggled)
+	if drag_button:
+		drag_button.toggle_mode = true
+		if not drag_button.toggled.is_connected(_on_drag_button_toggled):
+			drag_button.toggled.connect(_on_drag_button_toggled)
 	if paint_button:
 		paint_button.toggle_mode = true
 		if not paint_button.toggled.is_connected(_on_paint_button_toggled):
@@ -1224,6 +1448,11 @@ func _setup_ui() -> void:
 		current_color = color_picker.color
 		if not color_picker.color_changed.is_connected(_on_color_changed):
 			color_picker.color_changed.connect(_on_color_changed)
+	if fill_color_picker:
+		fill_color = fill_color_picker.color
+		if not fill_color_picker.color_changed.is_connected(_on_fill_color_changed):
+			fill_color_picker.color_changed.connect(_on_fill_color_changed)
+		fill_color_picker.edit_alpha = true  # alpha 0 = no fill
 	if clear_button and not clear_button.pressed.is_connected(clear_canvas):
 		clear_button.pressed.connect(clear_canvas)
 	if export_button and not export_button.pressed.is_connected(_on_export_pressed):
@@ -1238,6 +1467,14 @@ func _setup_ui() -> void:
 		undo_button.pressed.connect(undo)
 	if redo_button and not redo_button.pressed.is_connected(redo):
 		redo_button.pressed.connect(redo)
+	if save_project_button and not save_project_button.pressed.is_connected(_on_save_project_pressed):
+		save_project_button.pressed.connect(_on_save_project_pressed)
+	if open_project_button and not open_project_button.pressed.is_connected(_on_open_project_pressed):
+		open_project_button.pressed.connect(_on_open_project_pressed)
+	if recenter_view_button and not recenter_view_button.pressed.is_connected(_recenter_view):
+		recenter_view_button.pressed.connect(_recenter_view)
+	if import_png_button and not import_png_button.pressed.is_connected(_on_import_png_pressed):
+		import_png_button.pressed.connect(_on_import_png_pressed)
 	if save_dialog and not save_dialog.file_selected.is_connected(_save_png_to_path):
 		save_dialog.file_selected.connect(_save_png_to_path)
 
@@ -1330,6 +1567,10 @@ func _compute_blit_offsets(old_size: Vector2i, new_size: Vector2i, anchor: Resiz
 
 func resize_canvas(new_size: Vector2i) -> void:
 	var target_size := Vector2i(maxi(1, new_size.x), maxi(1, new_size.y))
+	_cancel_import_placement()
+	view_zoom = 1.0
+	view_pan = Vector2.ZERO
+	_finish_move_drag()
 	if target_size == grid_size and image != null and preview_image != null and not layers.is_empty():
 		_update_canvas_aspect_ratio()
 		_sync_resize_inputs()
@@ -1373,6 +1614,8 @@ func resize_canvas(new_size: Vector2i) -> void:
 	last_pixel = Vector2i(-1, -1)
 	line_start = Vector2i(-1, -1)
 	line_current = Vector2i(-1, -1)
+	shape_raw_end = Vector2i(-1, -1)
+	shape_is_erase = false
 
 	undo_stack.clear()
 	redo_stack.clear()
@@ -1407,6 +1650,14 @@ func _execute_command(command_id: String) -> void:
 			_set_active_tool("eyedropper", true)
 		"tool_line":
 			_set_active_tool("line", true)
+		"tool_rectangle":
+			_set_active_tool("rectangle", true)
+		"tool_circle":
+			_set_active_tool("circle", true)
+		"reset_view":
+			_reset_view()
+		"tool_move":
+			_set_active_tool("move", true)
 		"tool_fill":
 			_set_active_tool("fill", true)
 		"toggle_grid":
@@ -1447,6 +1698,14 @@ func _resolve_command_for_key(key_event: InputEventKey) -> String:
 			return "tool_eyedropper"
 		if shortcut_line != KEY_NONE and code == shortcut_line:
 			return "tool_line"
+		if shortcut_rectangle != KEY_NONE and code == shortcut_rectangle:
+			return "tool_rectangle"
+		if shortcut_circle != KEY_NONE and code == shortcut_circle:
+			return "tool_circle"
+		if shortcut_drag != KEY_NONE and code == shortcut_drag:
+			return "tool_move"
+		if shortcut_reset_view != KEY_NONE and code == shortcut_reset_view:
+			return "reset_view"
 		if shortcut_fill != KEY_NONE and code == shortcut_fill:
 			return "tool_fill"
 		if shortcut_toggle_grid != KEY_NONE and code == shortcut_toggle_grid:
@@ -1460,6 +1719,20 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not (event is InputEventKey):
 		return
 	var key_event := event as InputEventKey
+	# Import menu: Enter places, Esc cancels, other shortcuts are paused.
+	if import_active:
+		if key_event.pressed and not key_event.echo:
+			if key_event.keycode == KEY_ENTER or key_event.keycode == KEY_KP_ENTER:
+				_place_import()
+			elif key_event.keycode == KEY_ESCAPE:
+				_cancel_import_placement()
+		accept_event()
+		return
+	# Pressing/releasing Shift mid-drag re-applies the aspect lock without moving the mouse.
+	if key_event.keycode == KEY_SHIFT and not key_event.echo:
+		if is_drawing_line and _is_shape_tool(active_tool):
+			_update_shape_drag(shape_raw_end, key_event.pressed)
+		return
 	if not key_event.pressed or key_event.echo:
 		return
 
@@ -1486,6 +1759,34 @@ func _on_canvas_gui_input(event: InputEvent) -> void:
 	var px: int = clampi(int(floor((local_pos.x / rect_size.x) * float(grid_size.x))), 0, grid_size.x - 1) if (local_pos.x >= 0.0 and local_pos.x < rect_size.x) else -1
 	var py: int = clampi(int(floor((local_pos.y / rect_size.y) * float(grid_size.y))), 0, grid_size.y - 1) if (local_pos.y >= 0.0 and local_pos.y < rect_size.y) else -1
 	var coord: Vector2i = Vector2i(px, py)
+	# Unclamped grid coord: may lie outside the canvas. Used by the circle tool so it can be
+	# dragged partly offscreen (the offscreen part is clipped when drawn).
+	var unclamped_coord := Vector2i(
+		int(floor((local_pos.x / rect_size.x) * float(grid_size.x))),
+		int(floor((local_pos.y / rect_size.y) * float(grid_size.y)))
+	)
+	var drag_coord: Vector2i = unclamped_coord if _allows_offscreen_drag() else coord
+
+	# Wheel = zoom view, middle mouse = pan view (checked before tools and the import menu).
+	if _handle_view_input(event):
+		pixel_canvas.accept_event()
+		return
+
+	# While the import menu is open, the canvas only moves/resizes the imported image.
+	if _handle_import_canvas_input(event, unclamped_coord, local_pos, rect_size):
+		pixel_canvas.accept_event()
+		return
+
+	# Drag tool: left-drag moves the whole active layer (pixels pushed offscreen are cropped on release).
+	if active_tool == "move":
+		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
+			if event.pressed:
+				_begin_move_drag(unclamped_coord)
+			else:
+				_finish_move_drag()
+		elif event is InputEventMouseMotion and is_moving_layer:
+			_update_move_drag(unclamped_coord)
+		return
 
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
 		if event.pressed:
@@ -1498,25 +1799,18 @@ func _on_canvas_gui_input(event: InputEvent) -> void:
 				if active_tool == "fill":
 					_flood_fill(coord, current_color)
 					return
-				if active_tool == "line":
-					is_drawing_line = true
-					line_start = coord
-					line_current = coord
-					_update_line_preview(line_start, line_current)
+				if is_drawing_line:
+					return
+				if active_tool == "line" or _is_shape_tool(active_tool):
+					_begin_shape_drag(coord, false)
 					return
 				is_drawing = true
 				last_pixel = coord
 				_paint_pixel(coord)
 				_refresh_active_layer_texture()
 		else:
-			if is_drawing_line:
-				var end_coord: Vector2i = coord if _is_valid_pixel(coord) else line_current
-				is_drawing_line = false
-				_clear_line_preview()
-				if _is_valid_pixel(line_start) and _is_valid_pixel(end_coord):
-					_commit_line(line_start, end_coord)
-				line_start = Vector2i(-1, -1)
-				line_current = Vector2i(-1, -1)
+			if is_drawing_line and not shape_is_erase:
+				_finish_shape_drag(drag_coord, event.shift_pressed)
 			elif is_drawing:
 				is_drawing = false
 				last_pixel = Vector2i(-1, -1)
@@ -1525,26 +1819,65 @@ func _on_canvas_gui_input(event: InputEvent) -> void:
 	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_RIGHT:
 		if event.pressed:
 			if not is_drawing and not is_drawing_line and _is_valid_pixel(coord):
+				if _is_shape_tool(active_tool):
+					# Right-drag with rectangle/circle draws an erase shape.
+					_begin_shape_drag(coord, true)
+					return
 				is_temp_erasing = true
 				last_pixel = coord
 				_paint_pixel(coord)
 				_refresh_active_layer_texture()
 		else:
-			if is_temp_erasing:
+			if is_drawing_line and shape_is_erase:
+				_finish_shape_drag(drag_coord, event.shift_pressed)
+			elif is_temp_erasing:
 				is_temp_erasing = false
 				last_pixel = Vector2i(-1, -1)
 				_refresh_active_layer_texture()
 				_push_undo_snapshot()
 	elif event is InputEventMouseMotion:
 		if is_drawing_line:
-			var target_coord: Vector2i = coord if _is_valid_pixel(coord) else line_current
-			if target_coord != line_current:
-				line_current = target_coord
-				_update_line_preview(line_start, line_current)
+			_update_shape_drag(drag_coord, event.shift_pressed)
 		elif (is_drawing or is_temp_erasing) and _is_valid_pixel(coord) and coord != last_pixel:
 			_paint_line(last_pixel, coord)
 			last_pixel = coord
 			_refresh_active_layer_texture()
+
+# ---------------------------------------------------------------------------
+# Drag tool (moves the active layer)
+# ---------------------------------------------------------------------------
+
+func _begin_move_drag(mouse_coord: Vector2i) -> void:
+	var target_img: Image = _get_active_layer_image()
+	if target_img == null or is_moving_layer:
+		return
+	is_moving_layer = true
+	move_source = target_img.duplicate()
+	move_start_mouse = mouse_coord
+	move_offset = Vector2i.ZERO
+
+func _update_move_drag(mouse_coord: Vector2i) -> void:
+	if not is_moving_layer:
+		return
+	var new_offset: Vector2i = mouse_coord - move_start_mouse
+	if new_offset == move_offset:
+		return
+	move_offset = new_offset
+	var target_img: Image = _get_active_layer_image()
+	if target_img == null:
+		return
+	target_img.fill(Color(0, 0, 0, 0))
+	_blit_clipped(target_img, move_source, move_offset)
+	_refresh_active_layer_texture()
+
+func _finish_move_drag() -> void:
+	if not is_moving_layer:
+		return
+	is_moving_layer = false
+	move_source = null
+	if move_offset != Vector2i.ZERO:
+		_push_undo_snapshot()
+	move_offset = Vector2i.ZERO
 
 func _is_valid_pixel(coord: Vector2i) -> bool:
 	return coord.x >= 0 and coord.y >= 0 and coord.x < grid_size.x and coord.y < grid_size.y
@@ -1552,12 +1885,12 @@ func _is_valid_pixel(coord: Vector2i) -> bool:
 func _colors_match(a: Color, b: Color) -> bool:
 	return a.is_equal_approx(b)
 
-func _flood_fill(start_coord: Vector2i, fill_color: Color) -> void:
+func _flood_fill(start_coord: Vector2i, bucket_color: Color) -> void:
 	var target_img: Image = _get_active_layer_image()
 	if target_img == null or not _is_valid_pixel(start_coord):
 		return
 	var target_color: Color = target_img.get_pixel(start_coord.x, start_coord.y)
-	if _colors_match(target_color, fill_color):
+	if _colors_match(target_color, bucket_color):
 		return
 
 	var queue: Array[Vector2i] = [start_coord]
@@ -1574,7 +1907,7 @@ func _flood_fill(start_coord: Vector2i, fill_color: Color) -> void:
 		if not _colors_match(target_img.get_pixel(current.x, current.y), target_color):
 			continue
 
-		target_img.set_pixel(current.x, current.y, fill_color)
+		target_img.set_pixel(current.x, current.y, bucket_color)
 		changed = true
 
 		var neighbors: Array[Vector2i] = [
@@ -1677,12 +2010,200 @@ func _paint_line(from_coord: Vector2i, to_coord: Vector2i) -> void:
 	for pt in _get_line_points(from_coord, to_coord):
 		_stamp_to_image(target_img, pt, _get_paint_color())
 
+func _is_shape_tool(tool_name: String) -> bool:
+	return tool_name == "rectangle" or tool_name == "circle"
+
+# --- Shape drag (shared by line, rectangle, circle) ---
+
+func _begin_shape_drag(coord: Vector2i, erase: bool) -> void:
+	is_drawing_line = true
+	shape_is_erase = erase
+	line_start = coord
+	line_current = coord
+	shape_raw_end = coord
+	_update_line_preview(line_start, line_current)
+
+# The circle tool may extend past the canvas edge (handy for semicircles / arcs).
+func _allows_offscreen_drag() -> bool:
+	return active_tool == "circle"
+
+func _is_valid_drag_end(coord: Vector2i) -> bool:
+	return _allows_offscreen_drag() or _is_valid_pixel(coord)
+
+func _update_shape_drag(raw_coord: Vector2i, shift_held: bool) -> void:
+	if not is_drawing_line or not _is_valid_drag_end(raw_coord):
+		return
+	shape_raw_end = raw_coord
+	var target_coord: Vector2i = raw_coord
+	if shift_held and _is_shape_tool(active_tool):
+		target_coord = _constrain_to_square(line_start, raw_coord, not _allows_offscreen_drag())
+	if target_coord != line_current:
+		line_current = target_coord
+		_update_line_preview(line_start, line_current)
+
+func _finish_shape_drag(coord: Vector2i, shift_held: bool) -> void:
+	if _is_valid_drag_end(coord):
+		_update_shape_drag(coord, shift_held)
+	var start_coord: Vector2i = line_start
+	var end_coord: Vector2i = line_current
+	var erase: bool = shape_is_erase
+	_cancel_shape_drag()
+	# Only on-canvas pixels are written; anything dragged offscreen is discarded here.
+	if _is_valid_pixel(start_coord) and _is_valid_drag_end(end_coord):
+		_commit_line(start_coord, end_coord, erase)
+
+func _cancel_shape_drag() -> void:
+	is_drawing_line = false
+	shape_is_erase = false
+	_clear_line_preview()
+	line_start = Vector2i(-1, -1)
+	line_current = Vector2i(-1, -1)
+	shape_raw_end = Vector2i(-1, -1)
+
+# Locks the drag to a 1:1 box (square / perfect circle). When clamp_to_canvas is true
+# the box shrinks to stay inside the canvas; otherwise it may extend offscreen.
+func _constrain_to_square(from_coord: Vector2i, to_coord: Vector2i, clamp_to_canvas: bool = true) -> Vector2i:
+	var dx: int = to_coord.x - from_coord.x
+	var dy: int = to_coord.y - from_coord.y
+	var sx: int = 1 if dx >= 0 else -1
+	var sy: int = 1 if dy >= 0 else -1
+	var side: int = maxi(absi(dx), absi(dy))
+	if clamp_to_canvas:
+		var room_x: int = (grid_size.x - 1 - from_coord.x) if sx > 0 else from_coord.x
+		var room_y: int = (grid_size.y - 1 - from_coord.y) if sy > 0 else from_coord.y
+		side = mini(side, mini(room_x, room_y))
+	return Vector2i(from_coord.x + side * sx, from_coord.y + side * sy)
+
+# Rectangle outline that grows inward from the dragged box, so corners are always square.
+func _get_rectangle_points(from_coord: Vector2i, to_coord: Vector2i) -> Array[Vector2i]:
+	var x0: int = mini(from_coord.x, to_coord.x)
+	var y0: int = mini(from_coord.y, to_coord.y)
+	var x1: int = maxi(from_coord.x, to_coord.x)
+	var y1: int = maxi(from_coord.y, to_coord.y)
+	var t: int = maxi(1, brush_size)
+	var points: Array[Vector2i] = []
+	for y in range(y0, y1 + 1):
+		if y < y0 + t or y > y1 - t:
+			for x in range(x0, x1 + 1):
+				points.append(Vector2i(x, y))
+		else:
+			var left_end: int = mini(x0 + t - 1, x1)
+			var right_start: int = maxi(x1 - t + 1, left_end + 1)
+			for x in range(x0, left_end + 1):
+				points.append(Vector2i(x, y))
+			for x in range(right_start, x1 + 1):
+				points.append(Vector2i(x, y))
+	return points
+
+# Horizontal pixel span [lo, hi] of an ellipse on row y. Returns Vector2i(1, 0) (empty) if none.
+func _ellipse_row_span(y: int, cx: float, cy: float, rx: float, ry: float) -> Vector2i:
+	if rx <= 0.0 or ry <= 0.0:
+		return Vector2i(1, 0)
+	var dy: float = (float(y) + 0.5 - cy) / ry
+	if dy * dy > 1.0:
+		return Vector2i(1, 0)
+	var hw: float = rx * sqrt(1.0 - dy * dy)
+	return Vector2i(int(ceil(cx - hw - 0.5)), int(floor(cx + hw - 0.5)))
+
+# Ellipse outline that fits inside the dragged box; thickness grows inward.
+func _get_circle_points(from_coord: Vector2i, to_coord: Vector2i) -> Array[Vector2i]:
+	var x0: int = mini(from_coord.x, to_coord.x)
+	var y0: int = mini(from_coord.y, to_coord.y)
+	var x1: int = maxi(from_coord.x, to_coord.x)
+	var y1: int = maxi(from_coord.y, to_coord.y)
+	var t: float = float(maxi(1, brush_size))
+	var cx: float = float(x0 + x1 + 1) * 0.5
+	var cy: float = float(y0 + y1 + 1) * 0.5
+	# The 0.25 inset keeps small circles round instead of boxy.
+	var rx: float = float(x1 - x0 + 1) * 0.5 - 0.25
+	var ry: float = float(y1 - y0 + 1) * 0.5 - 0.25
+	var points: Array[Vector2i] = []
+
+	# Only visit rows/columns that are on the canvas; offscreen parts are clipped away.
+	for y in range(maxi(y0, 0), mini(y1, grid_size.y - 1) + 1):
+		var outer: Vector2i = _ellipse_row_span(y, cx, cy, rx, ry)
+		if outer.x > outer.y:
+			continue
+		# Pixels whose 4 neighbours are all inside the outer ellipse (guarantees a gap-free 1px edge).
+		var above: Vector2i = _ellipse_row_span(y - 1, cx, cy, rx, ry) if y > y0 else Vector2i(1, 0)
+		var below: Vector2i = _ellipse_row_span(y + 1, cx, cy, rx, ry) if y < y1 else Vector2i(1, 0)
+		var interior := Vector2i(
+			maxi(outer.x + 1, maxi(above.x, below.x)),
+			mini(outer.y - 1, mini(above.y, below.y))
+		)
+		if above.x > above.y or below.x > below.y:
+			interior = Vector2i(1, 0)
+		# Pixels inside the inner ellipse (outer shrunk by brush thickness).
+		var inner: Vector2i = _ellipse_row_span(y, cx, cy, rx - t, ry - t)
+		var hole := Vector2i(maxi(interior.x, inner.x), mini(interior.y, inner.y))
+		for x in range(maxi(outer.x, 0), mini(outer.y, grid_size.x - 1) + 1):
+			if hole.x <= hole.y and x >= hole.x and x <= hole.y:
+				continue
+			points.append(Vector2i(x, y))
+	return points
+
+func _shape_fill_enabled() -> bool:
+	return fill_color.a > 0.0
+
+# Interior pixels of the rectangle/circle (inside the outline, clipped to the canvas).
+func _get_shape_fill_points(from_coord: Vector2i, to_coord: Vector2i, outline: Array[Vector2i]) -> Array[Vector2i]:
+	var x0: int = mini(from_coord.x, to_coord.x)
+	var y0: int = mini(from_coord.y, to_coord.y)
+	var x1: int = maxi(from_coord.x, to_coord.x)
+	var y1: int = maxi(from_coord.y, to_coord.y)
+	var t: int = maxi(1, brush_size)
+	var points: Array[Vector2i] = []
+	if active_tool == "rectangle":
+		for y in range(maxi(y0 + t, 0), mini(y1 - t, grid_size.y - 1) + 1):
+			for x in range(maxi(x0 + t, 0), mini(x1 - t, grid_size.x - 1) + 1):
+				points.append(Vector2i(x, y))
+		return points
+	# Circle: everything inside the outer ellipse that isn't part of the outline.
+	var on_outline: Dictionary = {}
+	for pt in outline:
+		on_outline[pt] = true
+	var cx: float = float(x0 + x1 + 1) * 0.5
+	var cy: float = float(y0 + y1 + 1) * 0.5
+	var rx: float = float(x1 - x0 + 1) * 0.5 - 0.25
+	var ry: float = float(y1 - y0 + 1) * 0.5 - 0.25
+	for y in range(maxi(y0, 0), mini(y1, grid_size.y - 1) + 1):
+		var span: Vector2i = _ellipse_row_span(y, cx, cy, rx, ry)
+		for x in range(maxi(span.x, 0), mini(span.y, grid_size.x - 1) + 1):
+			var p := Vector2i(x, y)
+			if not on_outline.has(p):
+				points.append(p)
+	return points
+
+# Draws the active tool's shape. For rectangle/circle, `interior` (if its alpha > 0) fills the
+# inside first. `replace_interior` writes it as-is (preview / erase); otherwise it is
+# alpha-blended over the existing pixels so a semi-transparent fill tints instead of punching holes.
+func _draw_shape_to_image(target_image: Image, from_coord: Vector2i, to_coord: Vector2i, color: Color, interior: Color = Color(0, 0, 0, 0), interior_enabled: bool = false, replace_interior: bool = true) -> void:
+	if target_image == null:
+		return
+	if active_tool == "rectangle" or active_tool == "circle":
+		var pts: Array[Vector2i] = _get_rectangle_points(from_coord, to_coord) if active_tool == "rectangle" else _get_circle_points(from_coord, to_coord)
+		if interior_enabled:
+			for fp in _get_shape_fill_points(from_coord, to_coord, pts):
+				if replace_interior or interior.a >= 1.0:
+					target_image.set_pixel(fp.x, fp.y, interior)
+				else:
+					target_image.set_pixel(fp.x, fp.y, target_image.get_pixel(fp.x, fp.y).blend(interior))
+		for pt in pts:
+			if _is_valid_pixel(pt):
+				target_image.set_pixel(pt.x, pt.y, color)
+	else:
+		for pt in _get_line_points(from_coord, to_coord):
+			_stamp_to_image(target_image, pt, color)
+
 func _update_line_preview(from_coord: Vector2i, to_coord: Vector2i) -> void:
 	if preview_image == null:
 		return
 	preview_image.fill(Color(0, 0, 0, 0))
-	for pt in _get_line_points(from_coord, to_coord):
-		_stamp_to_image(preview_image, pt, current_color)
+	var preview_color: Color = shape_erase_preview_color if shape_is_erase else current_color
+	var preview_fill: Color = fill_color
+	if shape_is_erase:
+		preview_fill = Color(shape_erase_preview_color, shape_erase_preview_color.a * 0.5)
+	_draw_shape_to_image(preview_image, from_coord, to_coord, preview_color, preview_fill, _shape_fill_enabled())
 	if preview_texture:
 		preview_texture.update(preview_image)
 
@@ -1693,11 +2214,14 @@ func _clear_line_preview() -> void:
 	if preview_texture:
 		preview_texture.update(preview_image)
 
-func _commit_line(from_coord: Vector2i, to_coord: Vector2i) -> void:
+func _commit_line(from_coord: Vector2i, to_coord: Vector2i, erase: bool = false) -> void:
 	var target_img: Image = _get_active_layer_image()
 	if target_img == null:
 		return
-	_paint_line(from_coord, to_coord)
+	var paint_color: Color = Color(0, 0, 0, 0) if erase else _get_paint_color()
+	# With fill on, an erase shape clears its inside too; a normal shape is filled with fill_color.
+	var interior: Color = Color(0, 0, 0, 0) if erase else fill_color
+	_draw_shape_to_image(target_img, from_coord, to_coord, paint_color, interior, _shape_fill_enabled(), erase)
 	_refresh_active_layer_texture()
 	_push_undo_snapshot()
 
@@ -1729,6 +2253,24 @@ func _on_line_button_toggled(pressed: bool) -> void:
 	elif active_tool == "line" and line_button:
 		line_button.set_pressed_no_signal(true)
 
+func _on_rectangle_button_toggled(pressed: bool) -> void:
+	if pressed:
+		_set_active_tool("rectangle", true)
+	elif active_tool == "rectangle" and rectangle_button:
+		rectangle_button.set_pressed_no_signal(true)
+
+func _on_circle_button_toggled(pressed: bool) -> void:
+	if pressed:
+		_set_active_tool("circle", true)
+	elif active_tool == "circle" and circle_button:
+		circle_button.set_pressed_no_signal(true)
+
+func _on_drag_button_toggled(pressed: bool) -> void:
+	if pressed:
+		_set_active_tool("move", true)
+	elif active_tool == "move" and drag_button:
+		drag_button.set_pressed_no_signal(true)
+
 func _on_paint_button_toggled(pressed: bool) -> void:
 	if pressed:
 		_set_active_tool("fill", true)
@@ -1739,10 +2281,8 @@ func _set_active_tool(tool_name: String, pressed: bool) -> void:
 	if not pressed:
 		return
 	if is_drawing_line:
-		is_drawing_line = false
-		_clear_line_preview()
-		line_start = Vector2i(-1, -1)
-		line_current = Vector2i(-1, -1)
+		_cancel_shape_drag()
+	_finish_move_drag()
 	active_tool = tool_name
 	if draw_button:
 		draw_button.set_pressed_no_signal(active_tool == "draw")
@@ -1752,11 +2292,20 @@ func _set_active_tool(tool_name: String, pressed: bool) -> void:
 		eyedropper_button.set_pressed_no_signal(active_tool == "eyedropper")
 	if line_button:
 		line_button.set_pressed_no_signal(active_tool == "line")
+	if rectangle_button:
+		rectangle_button.set_pressed_no_signal(active_tool == "rectangle")
+	if circle_button:
+		circle_button.set_pressed_no_signal(active_tool == "circle")
+	if drag_button:
+		drag_button.set_pressed_no_signal(active_tool == "move")
 	if paint_button:
 		paint_button.set_pressed_no_signal(active_tool == "fill")
 
 func _on_color_changed(new_color: Color) -> void:
 	current_color = new_color
+
+func _on_fill_color_changed(new_color: Color) -> void:
+	fill_color = new_color
 
 func _on_grid_toggled(pressed: bool) -> void:
 	if grid_overlay:
@@ -1876,17 +2425,19 @@ func _save_png_to_path(path: String) -> void:
 func _export_image_web(target_img: Image, filename: String) -> void:
 	if target_img == null:
 		return
-	var png_bytes: PackedByteArray = target_img.save_png_to_buffer()
-	var base64_data: String = Marshalls.raw_to_base64(png_bytes)
+	_download_bytes_web(target_img.save_png_to_buffer(), filename, "image/png")
+
+# Triggers a browser download of arbitrary bytes (web export only).
+func _download_bytes_web(bytes: PackedByteArray, filename: String, mime_type: String) -> void:
+	var base64_data: String = Marshalls.raw_to_base64(bytes)
 	var js_code: String = """
 		(function() {
 			const byteCharacters = atob('%s');
-			const byteNumbers = new Array(byteCharacters.length);
+			const byteArray = new Uint8Array(byteCharacters.length);
 			for (let i = 0; i < byteCharacters.length; i++) {
-				byteNumbers[i] = byteCharacters.charCodeAt(i);
+				byteArray[i] = byteCharacters.charCodeAt(i);
 			}
-			const byteArray = new Uint8Array(byteNumbers);
-			const blob = new Blob([byteArray], { type: 'image/png' });
+			const blob = new Blob([byteArray], { type: '%s' });
 			const url = URL.createObjectURL(blob);
 			const a = document.createElement('a');
 			a.href = url;
@@ -1896,9 +2447,527 @@ func _export_image_web(target_img: Image, filename: String) -> void:
 			document.body.removeChild(a);
 			URL.revokeObjectURL(url);
 		})();
-	""" % [base64_data, filename]
+	""" % [base64_data, mime_type, filename]
 	JavaScriptBridge.eval(js_code, true)
 
 func _export_png_web() -> void:
 	_composite_layers_to_image()
 	_export_image_web(image, "pixel_art.png")
+
+# ---------------------------------------------------------------------------
+# .gddraw project files (multi-layer save / open)
+#
+# A .gddraw file is UTF-8 JSON:
+# {
+#   "format": "gddraw", "version": 1,
+#   "width": 32, "height": 32, "active_layer": 0,
+#   "layers": [   # index 0 = top-most layer (same order as `layers`)
+#     {"name": "Layer 1", "visible": true, "opacity": 1.0, "png": "<base64 PNG>"}
+#   ]
+# }
+# ---------------------------------------------------------------------------
+
+func _build_project_data() -> Dictionary:
+	var layer_entries: Array = []
+	for layer_data in layers:
+		var img: Image = layer_data.get("image") as Image
+		if img == null:
+			img = _create_blank_layer_image(grid_size)
+		layer_entries.append({
+			"name": String(layer_data.get("name", "Layer")),
+			"visible": bool(layer_data.get("visible", true)),
+			"opacity": clampf(float(layer_data.get("opacity", 1.0)), 0.0, 1.0),
+			"png": Marshalls.raw_to_base64(img.save_png_to_buffer())
+		})
+	return {
+		"format": PROJECT_FORMAT_ID,
+		"version": PROJECT_FORMAT_VERSION,
+		"width": grid_size.x,
+		"height": grid_size.y,
+		"active_layer": active_layer_index,
+		"layers": layer_entries
+	}
+
+func _build_project_text() -> String:
+	return JSON.stringify(_build_project_data())
+
+func _on_save_project_pressed() -> void:
+	if is_drawing_line:
+		_cancel_shape_drag()
+	if OS.has_feature("web"):
+		_download_bytes_web(_build_project_text().to_utf8_buffer(), "drawing.%s" % PROJECT_FILE_EXTENSION, "application/json")
+		return
+	_ensure_project_dialogs()
+	project_save_dialog.popup_centered_ratio(0.6)
+
+func _save_project_to_path(path: String) -> void:
+	if path.get_extension().to_lower() != PROJECT_FILE_EXTENSION:
+		path += "." + PROJECT_FILE_EXTENSION
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file == null:
+		_show_info_message("Save Failed", "Could not write %s\n(error %d)" % [path, FileAccess.get_open_error()])
+		return
+	file.store_string(_build_project_text())
+	file.close()
+	last_project_path = path
+
+func _on_open_project_pressed() -> void:
+	if OS.has_feature("web"):
+		_open_project_web()
+		return
+	_ensure_project_dialogs()
+	project_open_dialog.popup_centered_ratio(0.6)
+
+func _on_project_file_chosen_for_open(path: String) -> void:
+	var file := FileAccess.open(path, FileAccess.READ)
+	if file == null:
+		_show_info_message("Open Failed", "Could not read %s\n(error %d)" % [path, FileAccess.get_open_error()])
+		return
+	var text: String = file.get_as_text()
+	file.close()
+	last_project_path = path
+	_request_open_project_text(text)
+
+func _open_project_web() -> void:
+	if web_open_callback == null:
+		web_open_callback = JavaScriptBridge.create_callback(_on_web_project_file_loaded)
+	_web_pick_file(".%s" % PROJECT_FILE_EXTENSION, "gddrawOnFileLoaded", web_open_callback, false)
+
+func _on_web_project_file_loaded(args: Array) -> void:
+	if args.is_empty():
+		return
+	_request_open_project_text(String(args[0]))
+
+# Opens the browser's file picker. The chosen file is passed to `callback` as text,
+# or (as_base64 = true) as a base64 string of its raw bytes.
+func _web_pick_file(accept: String, js_callback_name: String, callback: JavaScriptObject, as_base64: bool) -> void:
+	var window = JavaScriptBridge.get_interface("window")  # untyped: JS properties are dynamic
+	window.set(js_callback_name, callback)
+	JavaScriptBridge.eval("""
+		(function() {
+			const input = document.createElement('input');
+			input.type = 'file';
+			input.accept = '%s';
+			input.onchange = () => {
+				const f = input.files[0];
+				if (!f) return;
+				const reader = new FileReader();
+				const asBase64 = %s;
+				reader.onload = () => {
+					let result = reader.result;
+					if (asBase64) result = result.substring(result.indexOf(',') + 1);
+					window['%s'](result);
+				};
+				if (asBase64) reader.readAsDataURL(f); else reader.readAsText(f);
+			};
+			input.click();
+		})();
+	""" % [accept, "true" if as_base64 else "false", js_callback_name], true)
+
+# ---------------------------------------------------------------------------
+# Import PNG as a new layer
+# ---------------------------------------------------------------------------
+
+func _on_import_png_pressed() -> void:
+	if OS.has_feature("web"):
+		if web_import_callback == null:
+			web_import_callback = JavaScriptBridge.create_callback(_on_web_png_file_loaded)
+		_web_pick_file(".png,image/png", "gddrawOnPngLoaded", web_import_callback, true)
+		return
+	_ensure_project_dialogs()
+	png_import_dialog.popup_centered_ratio(0.6)
+
+func _on_png_file_chosen_for_import(path: String) -> void:
+	var bytes: PackedByteArray = FileAccess.get_file_as_bytes(path)
+	if bytes.is_empty():
+		_show_info_message("Import Failed", "Could not read %s" % path)
+		return
+	_import_png_bytes_as_layer(bytes, path.get_file().get_basename())
+
+func _on_web_png_file_loaded(args: Array) -> void:
+	if args.is_empty():
+		return
+	_import_png_bytes_as_layer(Marshalls.base64_to_raw(String(args[0])), "Imported")
+
+# Decodes the PNG and opens the import placement menu (drag to move, scroll to resize).
+func _import_png_bytes_as_layer(bytes: PackedByteArray, layer_name: String) -> void:
+	var decoded := Image.new()
+	if bytes.is_empty() or decoded.load_png_from_buffer(bytes) != OK:
+		_show_info_message("Import Failed", "That file is not a readable PNG.")
+		return
+	decoded.convert(Image.FORMAT_RGBA8)
+	if layer_name.strip_edges().is_empty():
+		layer_name = "Imported"
+	_begin_import_placement(decoded, layer_name)
+
+# ---------------------------------------------------------------------------
+# Import placement mode
+#   Left-drag on the canvas: move the image (it may hang off the edges)
+#   Mouse wheel: resize around the cursor (nearest-neighbour, keeps aspect)
+#   Enter / Place: commit as a new top layer (offscreen parts are cropped)
+#   Esc / Cancel: discard
+# ---------------------------------------------------------------------------
+
+func _begin_import_placement(img: Image, layer_name: String) -> void:
+	if import_active:
+		_end_import_placement()
+	if is_drawing_line:
+		_cancel_shape_drag()
+	is_drawing = false
+	is_temp_erasing = false
+	last_pixel = Vector2i(-1, -1)
+
+	import_active = true
+	import_source = img
+	import_layer_name = layer_name
+	import_dragging = false
+
+	var src_size := Vector2i(img.get_width(), img.get_height())
+	if src_size.x <= grid_size.x and src_size.y <= grid_size.y:
+		import_scale = 1.0
+		_rebuild_import_scaled()
+		_center_import_on_canvas()
+	else:
+		_fit_import_to_canvas()
+
+	_ensure_import_panel()
+	import_panel.visible = true
+	import_panel.call_deferred("set_anchors_and_offsets_preset", Control.PRESET_CENTER_BOTTOM, Control.PRESET_MODE_MINSIZE, 16)
+	if pixel_canvas and not pixel_canvas.draw.is_connected(_on_pixel_canvas_draw_import):
+		pixel_canvas.draw.connect(_on_pixel_canvas_draw_import)
+	_refresh_import_preview()
+
+func _end_import_placement() -> void:
+	import_active = false
+	import_dragging = false
+	import_source = null
+	import_scaled = null
+	if import_panel:
+		import_panel.visible = false
+	_clear_line_preview()
+	if pixel_canvas:
+		if pixel_canvas.draw.is_connected(_on_pixel_canvas_draw_import):
+			pixel_canvas.draw.disconnect(_on_pixel_canvas_draw_import)
+		pixel_canvas.queue_redraw()
+
+func _cancel_import_placement() -> void:
+	if import_active:
+		_end_import_placement()
+
+func _place_import() -> void:
+	if not import_active or import_scaled == null:
+		return
+	var layer_img: Image = _create_blank_layer_image(grid_size)
+	_blit_clipped(layer_img, import_scaled, import_pos)
+	var layer_name: String = import_layer_name
+	_end_import_placement()
+	layers.insert(0, _create_layer_rect(layer_img, layer_name, true, 1.0))
+	active_layer_index = 0
+	_rebuild_layers_ui()
+	_composite_layers_to_image()
+	_push_undo_snapshot()
+
+func _import_scaled_size_for(scale_value: float) -> Vector2i:
+	return Vector2i(
+		maxi(1, int(round(float(import_source.get_width()) * scale_value))),
+		maxi(1, int(round(float(import_source.get_height()) * scale_value)))
+	)
+
+func _rebuild_import_scaled() -> void:
+	var target: Vector2i = _import_scaled_size_for(import_scale)
+	import_scaled = import_source.duplicate()
+	if target.x != import_source.get_width() or target.y != import_source.get_height():
+		import_scaled.resize(target.x, target.y, Image.INTERPOLATE_NEAREST)
+
+# Changes the scale while keeping the point `pivot` (in canvas pixel units) fixed on screen.
+func _set_import_scale(new_scale: float, pivot: Vector2) -> void:
+	if import_source == null:
+		return
+	var longest: float = float(maxi(import_source.get_width(), import_source.get_height()))
+	var min_scale: float = 1.0 / longest
+	var max_scale: float = minf(64.0, float(PROJECT_MAX_SIZE) / longest)
+	new_scale = clampf(new_scale, min_scale, max_scale)
+	# Snap to exactly 100% when passing through it, so 1:1 is easy to hit with the wheel.
+	if absf(new_scale - 1.0) < 0.04:
+		new_scale = 1.0
+	var old_size := Vector2(import_scaled.get_width(), import_scaled.get_height())
+	var frac: Vector2 = (pivot - Vector2(import_pos)) / old_size
+	import_scale = new_scale
+	_rebuild_import_scaled()
+	var new_size := Vector2(import_scaled.get_width(), import_scaled.get_height())
+	var new_pos: Vector2 = pivot - frac * new_size
+	import_pos = Vector2i(int(round(new_pos.x)), int(round(new_pos.y)))
+	_refresh_import_preview()
+
+func _import_center_pivot() -> Vector2:
+	return Vector2(import_pos) + Vector2(import_scaled.get_width(), import_scaled.get_height()) * 0.5
+
+func _center_import_on_canvas() -> void:
+	import_pos = Vector2i(
+		int(floor(float(grid_size.x - import_scaled.get_width()) / 2.0)),
+		int(floor(float(grid_size.y - import_scaled.get_height()) / 2.0))
+	)
+
+func _fit_import_to_canvas() -> void:
+	if import_source == null:
+		return
+	import_scale = minf(
+		float(grid_size.x) / float(import_source.get_width()),
+		float(grid_size.y) / float(import_source.get_height())
+	)
+	_rebuild_import_scaled()
+	_center_import_on_canvas()
+	_refresh_import_preview()
+
+# blit_rect that tolerates a destination partly (or fully) outside the target image.
+func _blit_clipped(dst: Image, src: Image, pos: Vector2i) -> void:
+	var x0: int = maxi(0, pos.x)
+	var y0: int = maxi(0, pos.y)
+	var x1: int = mini(dst.get_width(), pos.x + src.get_width())
+	var y1: int = mini(dst.get_height(), pos.y + src.get_height())
+	if x1 <= x0 or y1 <= y0:
+		return
+	dst.blit_rect(src, Rect2i(x0 - pos.x, y0 - pos.y, x1 - x0, y1 - y0), Vector2i(x0, y0))
+
+func _refresh_import_preview() -> void:
+	if not import_active or preview_image == null or import_scaled == null:
+		return
+	preview_image.fill(Color(0, 0, 0, 0))
+	_blit_clipped(preview_image, import_scaled, import_pos)
+	if preview_texture:
+		preview_texture.update(preview_image)
+	if import_size_label:
+		import_size_label.text = "Size: %d × %d px  (%d%%)" % [
+			import_scaled.get_width(), import_scaled.get_height(), int(round(import_scale * 100.0))
+		]
+	if pixel_canvas:
+		pixel_canvas.queue_redraw()
+
+# Outline of the full image bounds, including any part hanging off the canvas.
+func _on_pixel_canvas_draw_import() -> void:
+	if not import_active or import_scaled == null or pixel_canvas == null:
+		return
+	var cell := Vector2(pixel_canvas.size.x / float(grid_size.x), pixel_canvas.size.y / float(grid_size.y))
+	var r := Rect2(Vector2(import_pos) * cell, Vector2(import_scaled.get_width(), import_scaled.get_height()) * cell)
+	pixel_canvas.draw_rect(r.grow(1.0), Color(0, 0, 0, 0.8), false, 1.0)
+	pixel_canvas.draw_rect(r, Color(1, 1, 1, 0.9), false, 1.0)
+
+# Returns true if the event was consumed by import placement.
+func _handle_import_canvas_input(event: InputEvent, unclamped_coord: Vector2i, local_pos: Vector2, rect_size: Vector2) -> bool:
+	if not import_active:
+		return false
+	var pivot := Vector2(local_pos.x / rect_size.x * float(grid_size.x), local_pos.y / rect_size.y * float(grid_size.y))
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		match mb.button_index:
+			MOUSE_BUTTON_LEFT:
+				import_dragging = mb.pressed
+				if mb.pressed:
+					import_drag_offset = unclamped_coord - import_pos
+			MOUSE_BUTTON_WHEEL_UP:
+				if mb.pressed:
+					_set_import_scale(import_scale * IMPORT_SCALE_STEP, pivot)
+			MOUSE_BUTTON_WHEEL_DOWN:
+				if mb.pressed:
+					_set_import_scale(import_scale / IMPORT_SCALE_STEP, pivot)
+	elif event is InputEventMouseMotion and import_dragging:
+		var new_pos: Vector2i = unclamped_coord - import_drag_offset
+		if new_pos != import_pos:
+			import_pos = new_pos
+			_refresh_import_preview()
+	return true
+
+func _ensure_import_panel() -> void:
+	if import_panel != null:
+		return
+	import_panel = PanelContainer.new()
+	import_panel.name = "ImportMenu"
+	import_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	var vbox := VBoxContainer.new()
+	import_panel.add_child(vbox)
+
+	var title := Label.new()
+	title.text = "Import Image"
+	vbox.add_child(title)
+	var hint := Label.new()
+	hint.text = "Drag to move  •  Scroll to resize  •  Enter to place  •  Esc to cancel"
+	hint.modulate = Color(1, 1, 1, 0.7)
+	vbox.add_child(hint)
+	import_size_label = Label.new()
+	vbox.add_child(import_size_label)
+
+	var row := HBoxContainer.new()
+	vbox.add_child(row)
+	_add_import_menu_button(row, "−", func(): _set_import_scale(import_scale / IMPORT_SCALE_STEP, _import_center_pivot()))
+	_add_import_menu_button(row, "+", func(): _set_import_scale(import_scale * IMPORT_SCALE_STEP, _import_center_pivot()))
+	_add_import_menu_button(row, "1:1", func(): _set_import_scale(1.0, _import_center_pivot()))
+	_add_import_menu_button(row, "Fit", _fit_import_to_canvas)
+	_add_import_menu_button(row, "Center", _on_import_center_pressed)
+	_add_import_menu_button(row, "Place", _place_import)
+	_add_import_menu_button(row, "Cancel", _cancel_import_placement)
+
+	import_panel.visible = false
+	add_child(import_panel)
+
+func _on_import_center_pressed() -> void:
+	_center_import_on_canvas()
+	_refresh_import_preview()
+
+func _add_import_menu_button(parent: Control, text: String, on_pressed: Callable) -> void:
+	var b := Button.new()
+	b.text = text
+	b.focus_mode = Control.FOCUS_NONE  # so Enter/Esc go to the shortcuts, not a focused button
+	b.pressed.connect(on_pressed)
+	parent.add_child(b)
+
+# Opening replaces the current drawing, so confirm first (uses the existing confirm dialog).
+func _request_open_project_text(text: String) -> void:
+	pending_project_text = text
+	_show_confirm_warning(
+		"open_project",
+		"Open Drawing",
+		"Open this .%s file? Unsaved changes to the current drawing will be lost and undo history will be reset." % PROJECT_FILE_EXTENSION
+	)
+
+func _load_project_from_text(text: String) -> bool:
+	var parsed: Variant = JSON.parse_string(text)
+	if typeof(parsed) != TYPE_DICTIONARY:
+		_show_info_message("Open Failed", "This file is not a valid .%s drawing." % PROJECT_FILE_EXTENSION)
+		return false
+	var data: Dictionary = parsed
+	if String(data.get("format", "")) != PROJECT_FORMAT_ID:
+		_show_info_message("Open Failed", "This file is not a .%s drawing." % PROJECT_FILE_EXTENSION)
+		return false
+	if int(data.get("version", 0)) > PROJECT_FORMAT_VERSION:
+		_show_info_message("Open Failed", "This drawing was saved by a newer version of the editor.")
+		return false
+
+	var size := Vector2i(int(data.get("width", 0)), int(data.get("height", 0)))
+	if size.x < 1 or size.y < 1 or size.x > PROJECT_MAX_SIZE or size.y > PROJECT_MAX_SIZE:
+		_show_info_message("Open Failed", "Invalid canvas size in file.")
+		return false
+
+	var raw_layers: Variant = data.get("layers", [])
+	if typeof(raw_layers) != TYPE_ARRAY or (raw_layers as Array).is_empty():
+		_show_info_message("Open Failed", "The file contains no layers.")
+		return false
+
+	var snap: Array[Dictionary] = []
+	for raw_entry in raw_layers:
+		if typeof(raw_entry) != TYPE_DICTIONARY:
+			continue
+		var entry: Dictionary = raw_entry
+		var layer_img: Image = _create_blank_layer_image(size)
+		var png_bytes: PackedByteArray = Marshalls.base64_to_raw(String(entry.get("png", "")))
+		if not png_bytes.is_empty():
+			var decoded := Image.new()
+			if decoded.load_png_from_buffer(png_bytes) == OK:
+				decoded.convert(Image.FORMAT_RGBA8)
+				var copy_w: int = mini(decoded.get_width(), size.x)
+				var copy_h: int = mini(decoded.get_height(), size.y)
+				layer_img.blit_rect(decoded, Rect2i(0, 0, copy_w, copy_h), Vector2i.ZERO)
+		snap.append({
+			"name": String(entry.get("name", "Layer %d" % (snap.size() + 1))),
+			"visible": bool(entry.get("visible", true)),
+			"opacity": clampf(float(entry.get("opacity", 1.0)), 0.0, 1.0),
+			"image": layer_img
+		})
+	if snap.is_empty():
+		_show_info_message("Open Failed", "The file contains no readable layers.")
+		return false
+
+	# Reset any in-progress interaction.
+	_cancel_import_placement()
+	view_zoom = 1.0
+	view_pan = Vector2.ZERO
+	is_moving_layer = false
+	move_source = null
+	if is_drawing_line:
+		_cancel_shape_drag()
+	is_drawing = false
+	is_temp_erasing = false
+	last_pixel = Vector2i(-1, -1)
+
+	# Rebuild size-dependent buffers (mirrors resize_canvas / _init_canvas).
+	grid_size = size
+	image = _create_blank_layer_image(grid_size)
+	canvas_texture = ImageTexture.create_from_image(image)
+	preview_image = _create_blank_layer_image(grid_size)
+	preview_texture = ImageTexture.create_from_image(preview_image)
+	if preview_canvas:
+		preview_canvas.texture = preview_texture
+		preview_canvas.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+
+	active_layer_index = clampi(int(data.get("active_layer", 0)), 0, snap.size() - 1)
+	_restore_layers_snapshot(snap)
+
+	undo_stack.clear()
+	redo_stack.clear()
+	_push_undo_snapshot()
+	_update_canvas_aspect_ratio()
+	_rebuild_checkerboard()
+	_apply_auto_grid_scale()
+	_sync_resize_inputs()
+	_sync_resize_mode_option()
+	if grid_overlay:
+		grid_overlay.queue_redraw()
+	return true
+
+func _ensure_project_dialogs() -> void:
+	var filter: String = "*.%s ; Drawing Project" % PROJECT_FILE_EXTENSION
+	if project_save_dialog == null:
+		project_save_dialog = _find_or_create_file_dialog(["SaveGDDRAWDialog", "SaveGddrawDialog", "SaveProjectDialog"], "SaveProjectDialog")
+		# Settings are always forced, even if the node was duplicated from the PNG dialog.
+		project_save_dialog.title = "Save Drawing"
+		project_save_dialog.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+		project_save_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		project_save_dialog.filters = PackedStringArray([filter])
+		project_save_dialog.current_file = "drawing.%s" % PROJECT_FILE_EXTENSION
+		_connect_dialog_only_to(project_save_dialog, _save_project_to_path)
+	if project_open_dialog == null:
+		project_open_dialog = _find_or_create_file_dialog(["LoadGDDRAWDialog", "LoadGddrawDialog", "OpenProjectDialog"], "OpenProjectDialog")
+		project_open_dialog.title = "Load Drawing"
+		project_open_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		project_open_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		project_open_dialog.filters = PackedStringArray([filter])
+		_connect_dialog_only_to(project_open_dialog, _on_project_file_chosen_for_open)
+	if png_import_dialog == null:
+		png_import_dialog = _find_or_create_file_dialog(["LoadPngDialog", "ImportPngDialog"], "ImportPngDialog")
+		png_import_dialog.title = "Import PNG as Layer"
+		png_import_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+		png_import_dialog.access = FileDialog.ACCESS_FILESYSTEM
+		png_import_dialog.filters = PackedStringArray(["*.png ; PNG Image"])
+		_connect_dialog_only_to(png_import_dialog, _on_png_file_chosen_for_import)
+	if last_project_path != "":
+		project_save_dialog.current_path = last_project_path
+		project_open_dialog.current_dir = last_project_path.get_base_dir()
+
+# Uses a FileDialog placed in the scene if one of `names` exists, otherwise creates one.
+func _find_or_create_file_dialog(names: Array, fallback_name: String) -> FileDialog:
+	for dialog_name in names:
+		var found := find_child(String(dialog_name), true, false) as FileDialog
+		if found != null:
+			return found
+	var created := FileDialog.new()
+	created.name = fallback_name
+	add_child(created)
+	return created
+
+# Makes `dialog` call only `handler` when a file is chosen, dropping any PNG-export hookup
+# it may have kept from being duplicated in the editor.
+func _connect_dialog_only_to(dialog: FileDialog, handler: Callable) -> void:
+	for conn in dialog.file_selected.get_connections():
+		var cb: Callable = conn["callable"]
+		if cb.get_object() == self and cb != handler:
+			dialog.file_selected.disconnect(cb)
+	if not dialog.file_selected.is_connected(handler):
+		dialog.file_selected.connect(handler)
+
+func _show_info_message(title_text: String, message: String) -> void:
+	if info_dialog == null:
+		info_dialog = AcceptDialog.new()
+		info_dialog.name = "InfoDialog"
+		add_child(info_dialog)
+	info_dialog.title = title_text
+	info_dialog.dialog_text = message
+	info_dialog.popup_centered()
