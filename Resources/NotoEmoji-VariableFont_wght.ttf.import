@@ -2,13 +2,13 @@
 
 importer="font_data_dynamic"
 type="FontFile"
-uid="uid://clhubxhqig01t"
-path="res://.godot/imported/MaterialSymbolsRounded[FILL,GRAD,opsz,wght].ttf-f802d6424ae12ae3a924f04402dfd44d.fontdata"
+uid="uid://dqk58bu1xjcgr"
+path="res://.godot/imported/NotoEmoji-VariableFont_wght.ttf-bbba03c5d57e4850817af0a9bcce0ac0.fontdata"
 
 [deps]
 
-source_file="res://Resources/MaterialSymbolsRounded[FILL,GRAD,opsz,wght].ttf"
-dest_files=["res://.godot/imported/MaterialSymbolsRounded[FILL,GRAD,opsz,wght].ttf-f802d6424ae12ae3a924f04402dfd44d.fontdata"]
+source_file="res://Resources/NotoEmoji-VariableFont_wght.ttf"
+dest_files=["res://.godot/imported/NotoEmoji-VariableFont_wght.ttf-bbba03c5d57e4850817af0a9bcce0ac0.fontdata"]
 
 [params]
 
@@ -27,7 +27,7 @@ subpixel_positioning=4
 keep_rounding_remainders=true
 oversampling=0.0
 Fallbacks=null
-fallbacks=[]
+fallbacks=[Resource("uid://bqnrii6a0puyp", "res://Resources/MaterialIcons-Regular.ttf")]
 Compress=null
 compress=true
 preload=[]

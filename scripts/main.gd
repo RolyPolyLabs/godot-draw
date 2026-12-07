@@ -1593,8 +1593,60 @@ func _on_resize_mode_selected(index: int) -> void:
 # Any button named "...FoldButton" (e.g. ToolsFoldButton, LayersFoldButton) hides the other
 # nodes that share its parent when pressed, so the panel shrinks to the button's width.
 # Turn on "Button Pressed" in the Inspector to start a panel folded.
-# Buttons without an icon get an arrow pointing the way the panel will move.
+# Fold buttons show an arrow icon (Fold Icons below) pointing the way the panel will move.
 # ---------------------------------------------------------------------------
+
+@export_group("Fold Icons")
+## Arrow icons for every "...FoldButton". Each points the way the panel will move when clicked.
+## If one is empty the button falls back to a text arrow.
+@export var fold_icon_left: Texture2D
+@export var fold_icon_right: Texture2D
+@export var fold_icon_up: Texture2D
+@export var fold_icon_down: Texture2D
+## Tint for the fold icons. Same as the colour picker's "I" (intensity) slider:
+## the colour is multiplied by 2^intensity, so 10 pushes any non-black pixel to full white.
+@export var fold_icon_color: Color = Color(1, 1, 1)
+@export_range(-10, 10, 0.1) var fold_icon_intensity: float = 10.0
+
+# Puts the arrow for `dir` ("left"/"right"/"up"/"down") on a fold button.
+# A button whose icon you set yourself in the Inspector (not one of the Fold Icons) is left alone.
+func _set_fold_arrow(btn: BaseButton, dir: String) -> void:
+	if not (btn is Button):
+		return
+	var b := btn as Button
+	if not b.has_meta("fold_icon_owned"):
+		# First time: remember whether the Inspector already gave it its own icon.
+		b.set_meta("fold_icon_owned", b.icon == null)
+	if not bool(b.get_meta("fold_icon_owned")):
+		return
+	var tex: Texture2D = null
+	var fallback: String = ""
+	match dir:
+		"left":
+			tex = fold_icon_left
+			fallback = "◀"
+		"right":
+			tex = fold_icon_right
+			fallback = "▶"
+		"up":
+			tex = fold_icon_up
+			fallback = "▲"
+		_:
+			tex = fold_icon_down
+			fallback = "▼"
+	if tex != null:
+		b.icon = tex
+		b.text = ""
+		b.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		b.expand_icon = false
+		var mul: float = pow(2.0, fold_icon_intensity)
+		var tint := Color(fold_icon_color.r * mul, fold_icon_color.g * mul, fold_icon_color.b * mul, fold_icon_color.a)
+		for key in ["icon_normal_color", "icon_hover_color", "icon_pressed_color", "icon_hover_pressed_color", "icon_focus_color"]:
+			b.add_theme_color_override(key, tint)
+		b.add_theme_color_override("icon_disabled_color", Color(tint, tint.a * 0.4))
+	else:
+		b.icon = null
+		b.text = fallback
 
 func _setup_side_fold_buttons() -> void:
 	for node in find_children("*FoldButton", "BaseButton", true, false):
@@ -1634,8 +1686,7 @@ func _apply_side_fold(btn: BaseButton, folded: bool) -> void:
 	var target: CanvasItem = _find_fold_target(btn)
 	if target != null:
 		target.visible = not folded
-		if btn is Button and (btn as Button).icon == null:
-			(btn as Button).text = "▼" if folded else "▲"
+		_set_fold_arrow(btn, "down" if folded else "up")
 		return
 	var parent: Node = btn.get_parent()
 	if parent == null:
@@ -1661,13 +1712,16 @@ func _apply_side_fold(btn: BaseButton, folded: bool) -> void:
 			lbl.visible = folded
 		else:
 			(child as CanvasItem).visible = not folded
-	# Arrow for text buttons: a left-side panel folds toward the left, a right-side one toward the right.
-	if btn is Button and (btn as Button).icon == null:
-		var on_left: bool = true
-		if pixel_canvas:
-			on_left = btn.get_global_rect().get_center().x < pixel_canvas.get_global_rect().get_center().x
-		var folds_left: bool = on_left
-		(btn as Button).text = ("▶" if folded else "◀") if folds_left else ("◀" if folded else "▶")
+	# Arrow: a left-side panel folds toward the left, a right-side one toward the right.
+	var on_left: bool = true
+	if pixel_canvas:
+		on_left = btn.get_global_rect().get_center().x < pixel_canvas.get_global_rect().get_center().x
+	var dir: String
+	if on_left:
+		dir = "right" if folded else "left"
+	else:
+		dir = "left" if folded else "right"
+	_set_fold_arrow(btn, dir)
 
 # Rotates the first Label inside `holder` by fold_label_rotation_degrees and sizes the holder
 # so the rotated text fits, centred horizontally in the strip.
