@@ -6,6 +6,7 @@
 
 A simple pixel art editor made in Godot 4.
 
+I wanted a advanced text editor for my game A Boring Platformer, so I thought: Why not make one???
 
 
 Features
