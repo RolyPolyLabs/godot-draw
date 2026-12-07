@@ -2,9 +2,13 @@
 
 [ext_resource type="Script" uid="uid://cyt46ml1yogvc" path="res://scripts/main.gd" id="1_o5qli"]
 [ext_resource type="Texture2D" uid="uid://dp8nhhmnsdrix" path="res://Tool Spritesheet.png" id="2_0wfyh"]
+[ext_resource type="Texture2D" uid="uid://baybs0c8n2lfs" path="res://svg/arrow_left_24dp_1F1F1F_FILL0_wght400_GRAD0_opsz24.svg" id="2_2f3dj"]
+[ext_resource type="Texture2D" uid="uid://dnxg2gavjvcg7" path="res://svg/arrow_drop_up_24dp_1F1F1F_FILL0_wght400_GRAD0_opsz24.svg" id="2_2wyq8"]
 [ext_resource type="StyleBox" uid="uid://dcwu5q4fjeixd" path="res://Resources/new_style_box_flat.tres" id="2_85g3d"]
 [ext_resource type="Script" uid="uid://bxiacwkkuldp4" path="res://scripts/PixelSizeReader.gd" id="2_sugp2"]
 [ext_resource type="Texture2D" uid="uid://dhdlnif4i7q78" path="res://Tool 2 Spritesheet.png" id="3_tefeu"]
+[ext_resource type="Texture2D" uid="uid://cxm4ixal5r67f" path="res://svg/arrow_drop_down_24dp_1F1F1F_FILL0_wght400_GRAD0_opsz24.svg" id="3_vxglm"]
+[ext_resource type="Texture2D" uid="uid://bcpfqifngeeoh" path="res://svg/arrow_right_24dp_1F1F1F_FILL0_wght400_GRAD0_opsz24.svg" id="3_yq6so"]
 [ext_resource type="Texture2D" uid="uid://qd470hd8t138" path="res://ViewTypesV2.png" id="4_jyhfs"]
 [ext_resource type="Texture2D" uid="uid://brvsf1p3d7m7l" path="res://Center.png" id="4_o6xl0"]
 [ext_resource type="StyleBox" uid="uid://s0yjv8fbsgmw" path="res://Resources/ButtonNormal.tres" id="4_ya4ey"]
@@ -25,6 +29,14 @@
 [ext_resource type="Texture2D" uid="uid://ckpkxl2gxf152" path="res://svg/settings_24dp_1F1F1F_FILL0_wght400_GRAD0_opsz24.svg" id="19_yq6so"]
 [ext_resource type="Texture2D" uid="uid://4h8tb7u6dq83" path="res://svg/arrow_cool_down_24dp_1F1F1F_FILL0_wght400_GRAD0_opsz24.svg" id="21_pm3ni"]
 [ext_resource type="Texture2D" uid="uid://xnpgofq5vy8w" path="res://svg/arrow_warm_up_24dp_1F1F1F_FILL0_wght400_GRAD0_opsz24.svg" id="22_y6deb"]
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_fv21b"]
+atlas = ExtResource("2_0wfyh")
+region = Rect2(224, 0, 16, 16)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_tel4y"]
+atlas = ExtResource("2_0wfyh")
+region = Rect2(240, 0, 16, 16)
 
 [sub_resource type="AtlasTexture" id="AtlasTexture_qkpxi"]
 atlas = ExtResource("2_0wfyh")
@@ -270,6 +282,12 @@ anchor_bottom = 1.0
 grow_horizontal = 2
 grow_vertical = 2
 script = ExtResource("1_o5qli")
+fold_icon_left = ExtResource("2_2f3dj")
+fold_icon_right = ExtResource("3_yq6so")
+fold_icon_up = ExtResource("2_2wyq8")
+fold_icon_down = ExtResource("3_vxglm")
+play_icon = SubResource("AtlasTexture_fv21b")
+pause_icon = SubResource("AtlasTexture_tel4y")
 
 [node name="MarginContainer" type="MarginContainer" parent="." unique_id=1838032166]
 layout_mode = 1

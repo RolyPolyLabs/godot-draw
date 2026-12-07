@@ -56,6 +56,8 @@ enum ResizeAnchor {
 		if is_node_ready():
 			_sync_brush_size_ui()
 @export var round_large_brushes: bool = true
+## Snaps the canvas so every pixel is a whole number of screen pixels (sharp, even pixels).
+@export var pixel_perfect_zoom: bool = true
 
 @export_group("Editor Menu References")
 @export var layers_menu_container: Control
@@ -120,6 +122,8 @@ enum ResizeAnchor {
 @export var shortcut_palette_next: Key = KEY_BRACKETRIGHT
 ## Ctrl+this turns layout mode on/off (drag panels around, right-click to hide).
 @export var shortcut_layout_mode: Key = KEY_L
+## Toggles fullscreen (also works in the web build, including on itch.io).
+@export var shortcut_fullscreen: Key = KEY_F11
 
 var active_tool: String = "draw"
 var current_color: Color = Color.BLACK
@@ -394,10 +398,18 @@ func _apply_view_transform() -> void:
 	if base.x <= 0.0 or base.y <= 0.0:
 		return
 	var zoomed: Vector2 = (base * view_zoom).round()
+	if pixel_perfect_zoom and grid_size.x > 0 and grid_size.y > 0:
+		# Every art pixel = the same whole number of screen pixels, so none are drawn
+		# 12 wide and others 13 (which looks fuzzy). Below 1 screen px per art pixel this is skipped.
+		var cell: float = minf(zoomed.x / float(grid_size.x), zoomed.y / float(grid_size.y))
+		if cell >= 1.0:
+			var whole: float = maxf(1.0, round(cell))
+			zoomed = Vector2(grid_size) * whole
 	# A Control can never be smaller than its minimum size, so when zoomed out the minimum
 	# must shrink too (otherwise the canvas stays full-size and drifts off-centre).
 	# When zoomed in it stays at the base size so the surrounding layout never grows.
 	var min_size: Vector2 = (base * minf(view_zoom, 1.0)).round()
+	min_size = Vector2(minf(min_size.x, zoomed.x), minf(min_size.y, zoomed.y))
 	if canvas_layers_root.custom_minimum_size != min_size:
 		canvas_layers_root.custom_minimum_size = min_size
 	canvas_layers_root.size = zoomed
@@ -2114,11 +2126,23 @@ func _execute_command(command_id: String) -> void:
 			_palette_step(1)
 		"toggle_layout_mode":
 			_set_layout_edit_mode(not layout_edit_mode)
+		"toggle_fullscreen":
+			_toggle_fullscreen()
+
+func _toggle_fullscreen() -> void:
+	var mode: DisplayServer.WindowMode = DisplayServer.window_get_mode()
+	if mode == DisplayServer.WINDOW_MODE_FULLSCREEN or mode == DisplayServer.WINDOW_MODE_EXCLUSIVE_FULLSCREEN:
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED)
+	else:
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
 
 func _resolve_command_for_key(key_event: InputEventKey) -> String:
 	var code: Key = key_event.keycode
 	if code == KEY_NONE:
 		code = key_event.physical_keycode
+	# Fullscreen works with or without modifiers.
+	if shortcut_fullscreen != KEY_NONE and code == shortcut_fullscreen:
+		return "toggle_fullscreen"
 
 	if key_event.ctrl_pressed and not key_event.alt_pressed and key_event.shift_pressed:
 		if shortcut_save_project != KEY_NONE and code == shortcut_save_project:
@@ -3524,24 +3548,29 @@ func _on_project_file_chosen_for_open(path: String) -> void:
 	_open_project_in_tab(text, path)
 
 func _open_project_web() -> void:
-	if web_open_callback == null:
-		web_open_callback = JavaScriptBridge.create_callback(_on_web_project_file_loaded)
-	_web_pick_file(".%s" % PROJECT_FILE_EXTENSION, "gddrawOnFileLoaded", web_open_callback, false)
+	_web_pick_file(".%s" % PROJECT_FILE_EXTENSION, _on_web_project_file_loaded, false)
 
 func _on_web_project_file_loaded(args: Array) -> void:
 	if args.is_empty():
 		return
 	_open_project_in_tab(String(args[0]), "")
 
-# Opens the browser's file picker. The chosen file is passed to `callback` as text,
-# or (as_base64 = true) as a base64 string of its raw bytes.
-func _web_pick_file(accept: String, js_callback_name: String, callback: JavaScriptObject, as_base64: bool) -> void:
-	var window = JavaScriptBridge.get_interface("window")  # untyped: JS properties are dynamic
-	window.set(js_callback_name, callback)
+# ---------------------------------------------------------------------------
+# Web file picker
+# Opens the browser's own file picker. The browser reads the chosen file and leaves it in
+# window.gddrawPicked; _web_pick_poll (called from _process) collects it and calls `handler`
+# with [data, file_name]. data is text, or (as_base64 = true) base64 of the raw bytes.
+# Polling avoids JavaScriptBridge callbacks, which were not firing in some web builds.
+# ---------------------------------------------------------------------------
+
+var web_pick_handler: Callable = Callable()
+
+func _web_pick_file(accept: String, handler: Callable, as_base64: bool) -> void:
+	web_pick_handler = handler
+	print("Godot Draw: opening browser file picker (%s)" % accept)
 	JavaScriptBridge.eval("""
 		(function() {
-			// One hidden <input> kept in the page: some browsers (Safari, some Firefox builds)
-			// ignore click() on an input that isn't in the document.
+			window.gddrawPicked = null;
 			let input = document.getElementById('gddraw-file-input');
 			if (!input) {
 				input = document.createElement('input');
@@ -3553,25 +3582,38 @@ func _web_pick_file(accept: String, js_callback_name: String, callback: JavaScri
 				document.body.appendChild(input);
 			}
 			input.accept = '%s';
-			input.value = '';  // so picking the same file twice still fires 'change'
+			input.value = '';
 			const asBase64 = %s;
-			const cbName = '%s';
 			input.onchange = () => {
 				const f = input.files && input.files[0];
 				if (!f) return;
 				const reader = new FileReader();
 				reader.onload = () => {
-					let result = reader.result;
+					let result = String(reader.result);
 					if (asBase64) result = result.substring(result.indexOf(',') + 1);
-					if (typeof window[cbName] === 'function') window[cbName](result);
-					else console.error('Godot Draw: file callback missing: ' + cbName);
+					window.gddrawPicked = { data: result, name: f.name };
+					console.log('Godot Draw: read ' + f.name + ' (' + result.length + ' chars)');
 				};
 				reader.onerror = () => console.error('Godot Draw: could not read ' + f.name);
 				if (asBase64) reader.readAsDataURL(f); else reader.readAsText(f);
 			};
 			input.click();
 		})();
-	""" % [accept, "true" if as_base64 else "false", js_callback_name], true)
+	""" % [accept, "true" if as_base64 else "false"], true)
+
+func _web_pick_poll() -> void:
+	if not web_pick_handler.is_valid():
+		return
+	var picked: Variant = JavaScriptBridge.eval("window.gddrawPicked ? 1 : 0", true)
+	if picked == null or int(picked) != 1:
+		return
+	var data: Variant = JavaScriptBridge.eval("window.gddrawPicked.data", true)
+	var file_name: Variant = JavaScriptBridge.eval("window.gddrawPicked.name", true)
+	JavaScriptBridge.eval("window.gddrawPicked = null;", true)
+	var handler: Callable = web_pick_handler
+	web_pick_handler = Callable()
+	print("Godot Draw: file received from browser: %s" % str(file_name))
+	handler.call([String(data) if data != null else "", String(file_name) if file_name != null else ""])
 
 # ---------------------------------------------------------------------------
 # Import PNG as a new layer
@@ -3579,10 +3621,7 @@ func _web_pick_file(accept: String, js_callback_name: String, callback: JavaScri
 
 func _on_import_png_pressed() -> void:
 	if OS.has_feature("web"):
-		print("Godot Draw: Import PNG pressed (web), opening browser picker")
-		if web_import_callback == null:
-			web_import_callback = JavaScriptBridge.create_callback(_on_web_png_file_loaded)
-		_web_pick_file(".png,image/png", "gddrawOnPngLoaded", web_import_callback, true)
+		_web_pick_file(".png,image/png", _on_web_png_file_loaded, true)
 		return
 	_ensure_project_dialogs()
 	png_import_dialog.popup_centered_ratio(0.6)
@@ -3595,10 +3634,10 @@ func _on_png_file_chosen_for_import(path: String) -> void:
 	_import_png_bytes_as_layer(bytes, path.get_file().get_basename())
 
 func _on_web_png_file_loaded(args: Array) -> void:
-	print("Godot Draw: PNG received from browser (%d args)" % args.size())
 	if args.is_empty():
 		return
-	_import_png_bytes_as_layer(Marshalls.base64_to_raw(String(args[0])), "Imported")
+	var layer_name: String = String(args[1]).get_basename() if args.size() > 1 else "Imported"
+	_import_png_bytes_as_layer(Marshalls.base64_to_raw(String(args[0])), layer_name)
 
 # Decodes the PNG and opens the import placement menu (drag to move, scroll to resize).
 func _import_png_bytes_as_layer(bytes: PackedByteArray, layer_name: String) -> void:
@@ -4479,6 +4518,8 @@ func _stop_playback() -> void:
 func _process(delta: float) -> void:
 	_palette_process(delta)
 	_sync_button_copies()
+	if OS.has_feature("web"):
+		_web_pick_poll()
 	if not is_playing:
 		return
 	playback_time += delta
@@ -5594,9 +5635,7 @@ func _palette_collect_used() -> PackedColorArray:
 
 func _on_import_palette_pressed() -> void:
 	if OS.has_feature("web"):
-		if web_palette_callback == null:
-			web_palette_callback = JavaScriptBridge.create_callback(_on_web_palette_file_loaded)
-		_web_pick_file(".gpl,.hex,.pal,.txt,.png", "gddrawOnPaletteLoaded", web_palette_callback, true)
+		_web_pick_file(".gpl,.hex,.pal,.txt,.png", _on_web_palette_file_loaded, true)
 		return
 	if palette_import_dialog == null:
 		palette_import_dialog = _find_or_create_file_dialog(["ImportPaletteDialog"], "ImportPaletteDialog")
@@ -5623,7 +5662,8 @@ func _on_palette_file_chosen(path: String) -> void:
 func _on_web_palette_file_loaded(args: Array) -> void:
 	if args.is_empty():
 		return
-	_palette_import_bytes(Marshalls.base64_to_raw(String(args[0])), "Palette %d" % (palette_imported.size() + 1))
+	var pal_name: String = String(args[1]).get_basename() if args.size() > 1 and String(args[1]) != "" else "Palette %d" % (palette_imported.size() + 1)
+	_palette_import_bytes(Marshalls.base64_to_raw(String(args[0])), pal_name)
 
 func _palette_import_bytes(bytes: PackedByteArray, palette_name: String) -> void:
 	var colors := PackedColorArray()
