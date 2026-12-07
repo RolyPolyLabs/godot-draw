@@ -88,6 +88,9 @@ enum ResizeAnchor {
 @export var frame_thumb_max_width: float = 0.0
 ## Pixel scale for GIF export (used when there is no GifScaleSpinBox). 4 = each pixel becomes 4x4.
 @export_range(1, 32) var gif_export_scale: int = 4
+## Pixel scale for PNG exports (Nearest, so it stays sharp). 1 = real size.
+## Bigger exports look crisp in image viewers that blur small images.
+@export_range(1, 32) var png_export_scale: int = 1
 ## Colour/transparency of the previous frame shown by onion skin.
 @export var onion_skin_tint: Color = Color(1.0, 0.45, 0.45, 0.35)
 
@@ -3373,17 +3376,26 @@ func _save_png_to_path(path: String) -> void:
 	if export_target_mode == "layer":
 		var layer_img: Image = _build_active_layer_export_image()
 		if layer_img:
-			layer_img.save_png(path)
+			_scaled_for_export(layer_img).save_png(path)
 		export_target_mode = "canvas"
 		return
 	_composite_layers_to_image()
 	if image:
-		image.save_png(path)
+		_scaled_for_export(image).save_png(path)
+
+# Copy of `img` enlarged by png_export_scale with Nearest (no blur). Scale 1 returns `img` itself.
+func _scaled_for_export(img: Image) -> Image:
+	var s: int = maxi(1, png_export_scale)
+	if s == 1:
+		return img
+	var out: Image = img.duplicate() as Image
+	out.resize(img.get_width() * s, img.get_height() * s, Image.INTERPOLATE_NEAREST)
+	return out
 
 func _export_image_web(target_img: Image, filename: String) -> void:
 	if target_img == null:
 		return
-	_download_bytes_web(target_img.save_png_to_buffer(), filename, "image/png")
+	_download_bytes_web(_scaled_for_export(target_img).save_png_to_buffer(), filename, "image/png")
 
 # Triggers a browser download of arbitrary bytes (web export only).
 func _download_bytes_web(bytes: PackedByteArray, filename: String, mime_type: String) -> void:
@@ -3528,19 +3540,33 @@ func _web_pick_file(accept: String, js_callback_name: String, callback: JavaScri
 	window.set(js_callback_name, callback)
 	JavaScriptBridge.eval("""
 		(function() {
-			const input = document.createElement('input');
-			input.type = 'file';
+			// One hidden <input> kept in the page: some browsers (Safari, some Firefox builds)
+			// ignore click() on an input that isn't in the document.
+			let input = document.getElementById('gddraw-file-input');
+			if (!input) {
+				input = document.createElement('input');
+				input.type = 'file';
+				input.id = 'gddraw-file-input';
+				input.style.position = 'fixed';
+				input.style.left = '-10000px';
+				input.style.opacity = '0';
+				document.body.appendChild(input);
+			}
 			input.accept = '%s';
+			input.value = '';  // so picking the same file twice still fires 'change'
+			const asBase64 = %s;
+			const cbName = '%s';
 			input.onchange = () => {
-				const f = input.files[0];
+				const f = input.files && input.files[0];
 				if (!f) return;
 				const reader = new FileReader();
-				const asBase64 = %s;
 				reader.onload = () => {
 					let result = reader.result;
 					if (asBase64) result = result.substring(result.indexOf(',') + 1);
-					window['%s'](result);
+					if (typeof window[cbName] === 'function') window[cbName](result);
+					else console.error('Godot Draw: file callback missing: ' + cbName);
 				};
+				reader.onerror = () => console.error('Godot Draw: could not read ' + f.name);
 				if (asBase64) reader.readAsDataURL(f); else reader.readAsText(f);
 			};
 			input.click();
@@ -3553,6 +3579,7 @@ func _web_pick_file(accept: String, js_callback_name: String, callback: JavaScri
 
 func _on_import_png_pressed() -> void:
 	if OS.has_feature("web"):
+		print("Godot Draw: Import PNG pressed (web), opening browser picker")
 		if web_import_callback == null:
 			web_import_callback = JavaScriptBridge.create_callback(_on_web_png_file_loaded)
 		_web_pick_file(".png,image/png", "gddrawOnPngLoaded", web_import_callback, true)
@@ -3568,6 +3595,7 @@ func _on_png_file_chosen_for_import(path: String) -> void:
 	_import_png_bytes_as_layer(bytes, path.get_file().get_basename())
 
 func _on_web_png_file_loaded(args: Array) -> void:
+	print("Godot Draw: PNG received from browser (%d args)" % args.size())
 	if args.is_empty():
 		return
 	_import_png_bytes_as_layer(Marshalls.base64_to_raw(String(args[0])), "Imported")
