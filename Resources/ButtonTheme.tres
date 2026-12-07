@@ -1,0 +1,10 @@
+[gd_resource type="Theme" format=3 uid="uid://cuqonx54cto6m"]
+
+[ext_resource type="StyleBox" uid="uid://4h5e0gr6g35j" path="res://Resources/ButtonHover.tres" id="1_wx2l1"]
+[ext_resource type="StyleBox" uid="uid://s0yjv8fbsgmw" path="res://Resources/ButtonNormal.tres" id="2_k2kie"]
+[ext_resource type="StyleBox" uid="uid://nj6lr0gdevsv" path="res://Resources/ButtonPressed.tres" id="3_c1qgm"]
+
+[resource]
+Button/styles/hover = ExtResource("1_wx2l1")
+Button/styles/normal = ExtResource("2_k2kie")
+Button/styles/pressed = ExtResource("3_c1qgm")

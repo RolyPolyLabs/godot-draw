@@ -302,7 +302,21 @@ func _ready() -> void:
 	_bind_options_menu()
 	_bind_palette_menu()
 	_bind_extras()
+	_bind_dropdown_menus()
+	_bind_ribbon()
+	_fix_brush_label_widths()
 	_setup_auto_tooltips()
+	_bind_button_copies()
+	_bind_splash_screen()
+
+# A plain Window node only *asks* to close when its X is clicked (close_requested);
+# it never hides itself. Popups/AcceptDialogs do, plain Windows don't.
+func _bind_splash_screen() -> void:
+	var splash := find_child("SplashScreen", true, false) as Window
+	if splash == null:
+		return
+	if not splash.close_requested.is_connected(splash.hide):
+		splash.close_requested.connect(splash.hide)
 
 func _capture_base_canvas_extent() -> void:
 	if canvas_layers_root == null:
@@ -1942,6 +1956,35 @@ func resize_canvas(new_size: Vector2i) -> void:
 
 func _on_brush_size_changed(value: float) -> void:
 	brush_size = maxi(1, int(round(value)))
+
+# The labels next to the brush slider ("1 px", "1.0") get wider at 10+ and push the
+# slider sideways under the mouse, which makes the value jump back and forth.
+# Giving them room for the largest value keeps the slider still.
+func _fix_brush_label_widths() -> void:
+	var max_size: int = int(h_slider.max_value) if h_slider else 64
+	var labels: Array[Label] = []
+	if line_size_label:
+		labels.append(line_size_label)
+	if h_slider and h_slider.get_parent():
+		for sib in h_slider.get_parent().get_children():
+			if sib is Label and not labels.has(sib):
+				var t: String = (sib as Label).text
+				if t.strip_edges() != "" and t.strip_edges().replace(" px", "").replace(".", "").is_valid_int():
+					labels.append(sib as Label)
+	for lbl in labels:
+		var sample: String
+		if lbl == line_size_label or lbl.text.contains("px"):
+			sample = "%d px" % max_size
+		elif lbl.text.contains("."):
+			sample = "%d.0" % max_size
+		else:
+			sample = "%d" % max_size
+		var font: Font = lbl.get_theme_font("font")
+		var font_size: int = lbl.get_theme_font_size("font_size")
+		var w: float = font.get_string_size(sample, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x + 4.0
+		if lbl.custom_minimum_size.x < w:
+			lbl.custom_minimum_size.x = w
+		lbl.clip_text = false
 
 func _sync_brush_size_ui() -> void:
 	if h_slider and int(round(h_slider.value)) != brush_size:
@@ -4353,6 +4396,7 @@ func _stop_playback() -> void:
 
 func _process(delta: float) -> void:
 	_palette_process(delta)
+	_sync_button_copies()
 	if not is_playing:
 		return
 	playback_time += delta
@@ -6754,3 +6798,352 @@ func _layout_load_floating(cfg: ConfigFile) -> void:
 				p.size = sz
 				p.global_position = Vector2(clampf(pos.x, 40.0 - sz.x, vp.x - 40.0), clampf(pos.y, 0.0, vp.y - 24.0))
 				break
+
+# ===========================================================================
+# Dropdown menus (MenuButtons)
+#   FileMenuButton  - if its item list is empty, the script fills in every file action.
+#   EditMenuButton, ViewMenuButton, ExportMenuButton, ImportMenuButton, ToolsMenuButton,
+#   PaletteMenuButton - optional; add items in the Inspector using the names below.
+#   Items are matched by their text (spaces, capitals and "..." ignored), so you can
+#   reorder them, add separators or icons, and leave out what you don't want.
+#
+#   File:    New, Open, Save, Save As, Close Tab, Import PNG, Export PNG,
+#            Export Layer, Export GIF, Export Spritesheet, Import Palette,
+#            Export Palette, Quit
+#   Edit:    Undo, Redo, Select All, Clear Canvas, Replace Colour
+#   View:    Toggle Grid, Mirror Left/Right, Mirror Top/Bottom, Tile Preview,
+#            Reset View, Layout Mode, Settings
+# ===========================================================================
+
+const DROPDOWN_MENU_NAMES: Array[String] = [
+	"FileMenuButton", "FileMenu", "EditMenuButton", "ViewMenuButton",
+	"ExportMenuButton", "ImportMenuButton", "ToolsMenuButton", "PaletteMenuButton",
+]
+const FILE_MENU_DEFAULT: Array[String] = [
+	"New", "Open...", "Save", "Save As...", "Close Tab", "-",
+	"Import PNG...", "-",
+	"Export PNG...", "Export Layer...", "Export GIF...", "Export Spritesheet...", "-",
+	"Import Palette...", "Export Palette...", "-",
+	"Quit",
+]
+
+@export_group("Dropdown Menus")
+## Icon for each dropdown item, keyed by the item's text, e.g. "Save" -> save.png.
+## Spaces, capitals and "..." don't matter ("Save As..." = "save as").
+@export var dropdown_icons: Dictionary[String, Texture2D] = {}
+## Largest width an item icon is drawn at, in pixels (0 = the image's own size).
+@export var dropdown_icon_size: int = 16
+
+func _dropdown_icon_for(item_text: String) -> Texture2D:
+	var key: String = _dropdown_action_key(item_text)
+	for k in dropdown_icons:
+		if _dropdown_action_key(String(k)) == key:
+			return dropdown_icons[k]
+	return null
+
+func _bind_dropdown_menus() -> void:
+	print("Dropdown: %d icon(s) in Dropdown Icons: %s" % [dropdown_icons.size(), ", ".join(PackedStringArray(dropdown_icons.keys()))])
+	var found_any: bool = false
+	for menu_name in DROPDOWN_MENU_NAMES:
+		var node: Node = _find_named([menu_name])
+		if node != null and not (node is MenuButton):
+			push_warning("Dropdown: '%s' is a %s, not a MenuButton, so it was skipped." % [menu_name, node.get_class()])
+		var mb := node as MenuButton
+		if mb == null or mb.has_meta("dropdown_bound"):
+			continue
+		found_any = true
+		print("Dropdown: found %s with %d item(s)" % [menu_name, mb.get_popup().item_count])
+		mb.set_meta("dropdown_bound", true)
+		mb.focus_mode = Control.FOCUS_NONE
+		var popup: PopupMenu = mb.get_popup()
+		if popup.item_count == 0 and menu_name.begins_with("File"):
+			for item_text in FILE_MENU_DEFAULT:
+				if item_text == "-":
+					popup.add_separator()
+				elif item_text == "Quit" and OS.has_feature("web"):
+					continue  # a web page can't quit itself
+				else:
+					popup.add_item(item_text)
+		# Show each item's keyboard shortcut as a tooltip, and warn about unknown items.
+		for i in range(popup.item_count):
+			if popup.is_item_separator(i):
+				continue
+			# Icons set on an item in the Inspector win; otherwise use Dropdown Icons.
+			if popup.get_item_icon(i) == null:
+				var tex: Texture2D = _dropdown_icon_for(popup.get_item_text(i))
+				if tex:
+					popup.set_item_icon(i, tex)
+					print("Dropdown: icon set on %s > \"%s\"" % [menu_name, popup.get_item_text(i)])
+			if dropdown_icon_size > 0:
+				popup.set_item_icon_max_width(i, dropdown_icon_size)
+			var action: String = _dropdown_action_key(popup.get_item_text(i))
+			if not _dropdown_has_action(action):
+				push_warning("%s: no action for item \"%s\"." % [menu_name, popup.get_item_text(i)])
+				continue
+			var hint: String = _dropdown_shortcut_text(action)
+			if hint != "" and popup.get_item_tooltip(i) == "":
+				popup.set_item_tooltip(i, hint)
+		if not popup.index_pressed.is_connected(_on_dropdown_index_pressed.bind(popup)):
+			popup.index_pressed.connect(_on_dropdown_index_pressed.bind(popup))
+	if not found_any:
+		push_warning("Dropdown: no MenuButton named FileMenuButton (or EditMenuButton, ViewMenuButton, ...) was found.")
+
+# "Save As..." -> "saveas", "Replace Colour" -> "replacecolor"
+func _dropdown_action_key(text: String) -> String:
+	var s: String = text.to_lower().replace("colour", "color")
+	var out: String = ""
+	for ch in s:
+		if (ch >= "a" and ch <= "z") or (ch >= "0" and ch <= "9"):
+			out += ch
+	return out
+
+func _dropdown_actions() -> Dictionary:
+	return {
+		"new": _on_new_file_pressed, "newfile": _on_new_file_pressed,
+		"open": _on_open_project_pressed, "openfile": _on_open_project_pressed, "openproject": _on_open_project_pressed,
+		"save": _quick_save_project, "saveproject": _quick_save_project,
+		"saveas": _on_save_project_pressed, "saveprojectas": _on_save_project_pressed,
+		"closetab": _dropdown_close_tab, "close": _dropdown_close_tab, "closefile": _dropdown_close_tab,
+		"importpng": _on_import_png_pressed, "importimage": _on_import_png_pressed, "import": _on_import_png_pressed,
+		"exportpng": _on_export_pressed, "exportimage": _on_export_pressed, "export": _on_export_pressed,
+		"exportlayer": _on_export_layer_pressed, "exportlayerpng": _on_export_layer_pressed,
+		"exportgif": _on_export_gif_pressed,
+		"exportspritesheet": _on_export_spritesheet_pressed, "spritesheet": _on_export_spritesheet_pressed,
+		"importpalette": _on_import_palette_pressed, "exportpalette": _on_export_palette_pressed,
+		"newpalette": _on_new_palette_pressed,
+		"quit": _request_quit, "exit": _request_quit,
+		"undo": undo, "redo": redo,
+		"selectall": _execute_command.bind("select_all"),
+		"clear": clear_canvas, "clearcanvas": clear_canvas,
+		"replacecolor": _on_replace_color_pressed,
+		"grid": _execute_command.bind("toggle_grid"), "togglegrid": _execute_command.bind("toggle_grid"), "showgrid": _execute_command.bind("toggle_grid"),
+		"mirror": _execute_command.bind("toggle_mirror_x"), "mirrorleftright": _execute_command.bind("toggle_mirror_x"), "mirrorx": _execute_command.bind("toggle_mirror_x"),
+		"mirrortopbottom": _execute_command.bind("toggle_mirror_y"), "mirrory": _execute_command.bind("toggle_mirror_y"),
+		"tilepreview": _execute_command.bind("toggle_tile_preview"),
+		"resetview": _reset_view,
+		"layoutmode": _execute_command.bind("toggle_layout_mode"),
+		"settings": _toggle_options_menu, "options": _toggle_options_menu,
+	}
+
+func _dropdown_has_action(key: String) -> bool:
+	return _dropdown_actions().has(key)
+
+func _dropdown_shortcut_text(key: String) -> String:
+	match key:
+		"save", "saveproject":
+			return "Ctrl+%s" % _key_name(shortcut_save_project)
+		"saveas", "saveprojectas":
+			return "Ctrl+Shift+%s" % _key_name(shortcut_save_project)
+		"exportpng", "exportimage", "export":
+			return "Ctrl+%s" % _key_name(shortcut_export_png)
+		"undo":
+			return "Ctrl+%s" % _key_name(shortcut_undo)
+		"redo":
+			return "Ctrl+%s" % _key_name(shortcut_redo)
+		"selectall":
+			return "Ctrl+A"
+		"grid", "togglegrid", "showgrid":
+			return _key_name(shortcut_toggle_grid)
+		"mirror", "mirrorleftright", "mirrorx":
+			return _key_name(shortcut_mirror)
+		"mirrortopbottom", "mirrory":
+			return "Shift+%s" % _key_name(shortcut_mirror)
+		"tilepreview":
+			return _key_name(shortcut_tile_preview)
+		"layoutmode":
+			return "Ctrl+%s" % _key_name(shortcut_layout_mode)
+		"settings", "options":
+			return "Ctrl+%s" % _key_name(shortcut_options_menu)
+	return ""
+
+func _on_dropdown_index_pressed(index: int, popup: PopupMenu) -> void:
+	var actions: Dictionary = _dropdown_actions()
+	var key: String = _dropdown_action_key(popup.get_item_text(index))
+	if actions.has(key):
+		(actions[key] as Callable).call()
+
+func _dropdown_close_tab() -> void:
+	_on_file_tab_close_pressed(current_doc)
+
+# ===========================================================================
+# Ribbon (Fusion 360 style): a TabContainer named "Ribbon". Each child of it is
+# one tab (its node name is the tab title) holding that tab's tools. Buttons
+# keep working wherever they are, because the script finds them by name.
+# The script remembers the last open tab and gives tabs icons from Dropdown Icons.
+# ===========================================================================
+
+const RIBBON_SAVE_PATH := "user://ribbon.cfg"
+
+var ribbon: TabContainer
+
+func _bind_ribbon() -> void:
+	ribbon = _find_named(["Ribbon", "RibbonTabs", "RibbonContainer"]) as TabContainer
+	if ribbon == null:
+		return
+	ribbon.focus_mode = Control.FOCUS_NONE
+	ribbon.get_tab_bar().focus_mode = Control.FOCUS_NONE
+	for i in range(ribbon.get_tab_count()):
+		if ribbon.get_tab_icon(i) == null:
+			var tex: Texture2D = _dropdown_icon_for(ribbon.get_tab_title(i))
+			if tex:
+				ribbon.set_tab_icon(i, tex)
+				if dropdown_icon_size > 0:
+					ribbon.get_tab_bar().set_tab_icon_max_width(i, dropdown_icon_size)
+	var cfg := ConfigFile.new()
+	if cfg.load(RIBBON_SAVE_PATH) == OK:
+		var saved: String = String(cfg.get_value("ribbon", "tab", ""))
+		for i in range(ribbon.get_tab_count()):
+			if ribbon.get_tab_title(i) == saved:
+				ribbon.current_tab = i
+				break
+	if not ribbon.tab_changed.is_connected(_on_ribbon_tab_changed):
+		ribbon.tab_changed.connect(_on_ribbon_tab_changed)
+
+func _on_ribbon_tab_changed(idx: int) -> void:
+	var cfg := ConfigFile.new()
+	cfg.set_value("ribbon", "tab", ribbon.get_tab_title(idx))
+	cfg.save(RIBBON_SAVE_PATH)
+
+# ===========================================================================
+# Button copies: the same button in several places (e.g. a PencilButton in both
+# the Ribbon and the Tools panel). The script hooks up one of them (the "main"
+# one); every other button with the same name, or the same name plus a number
+# ("DrawButton2", what Ctrl+D makes), acts as a copy of it:
+#   - clicking a copy does exactly what clicking the main one does
+#   - copies show the same pressed / disabled state (e.g. the active tool)
+#   - if the main button's icon changes (Play <-> Pause), copies follow
+#   - a MenuButton copy gets the main one's items if it has none of its own
+# ===========================================================================
+
+var button_copies: Array[Dictionary] = []  # {"copy": BaseButton, "main": BaseButton, "icon": Texture2D}
+var copy_button_groups: Dictionary = {}  # main ButtonGroup -> the copies' ButtonGroup
+
+func _bind_button_copies() -> void:
+	button_copies = []
+	var all_buttons: Array[BaseButton] = []
+	for node in find_children("*", "BaseButton", true, false):
+		var b := node as BaseButton
+		if b == null or String(b.name).begins_with("@") or b is ColorPickerButton or b is OptionButton:
+			continue
+		if options_menu and options_menu.is_ancestor_of(b):
+			continue
+		if _layout_is_generated(b):
+			continue
+		all_buttons.append(b)
+
+	# Main buttons: the ones the script connected to.
+	var mains: Dictionary = {}  # name -> BaseButton
+	for b in all_buttons:
+		if _button_is_hooked_up(b) and not mains.has(String(b.name)):
+			mains[String(b.name)] = b
+
+	for b in all_buttons:
+		var main_btn: BaseButton = null
+		var n: String = String(b.name)
+		if mains.has(n):
+			main_btn = mains[n]
+		else:
+			var base_name: String = n.rstrip("0123456789")
+			if base_name != n and mains.has(base_name):
+				main_btn = mains[base_name]
+		if main_btn == null or main_btn == b or b.has_meta("button_copy_of"):
+			continue
+		_link_button_copy(b, main_btn)
+
+func _button_is_hooked_up(b: BaseButton) -> bool:
+	for sig in ["pressed", "toggled", "button_down", "button_up"]:
+		for conn in b.get_signal_connection_list(sig):
+			var cb: Callable = conn["callable"]
+			if cb.get_object() == self:
+				return true
+	var mb := b as MenuButton
+	if mb:
+		for sig in ["id_pressed", "index_pressed"]:
+			for conn in mb.get_popup().get_signal_connection_list(sig):
+				var cb2: Callable = conn["callable"]
+				if cb2.get_object() == self:
+					return true
+	return false
+
+func _link_button_copy(copy: BaseButton, main_btn: BaseButton) -> void:
+	copy.set_meta("button_copy_of", main_btn)
+	copy.focus_mode = Control.FOCUS_NONE
+	if copy.tooltip_text.strip_edges() == "":
+		copy.tooltip_text = main_btn.tooltip_text
+	if main_btn.toggle_mode:
+		copy.toggle_mode = true
+	# A copy made with Ctrl+D shares the main button's ButtonGroup, so pressing it would
+	# un-press the main one. Copies get their own matching group instead.
+	if copy.button_group != null and copy.button_group == main_btn.button_group:
+		if not copy_button_groups.has(main_btn.button_group):
+			var g := ButtonGroup.new()
+			g.allow_unpress = main_btn.button_group.allow_unpress
+			copy_button_groups[main_btn.button_group] = g
+		copy.button_group = copy_button_groups[main_btn.button_group]
+	var main_menu := main_btn as MenuButton
+	var copy_menu := copy as MenuButton
+	if main_menu and copy_menu:
+		# Same items (if it has none of its own); choosing one acts on the main menu.
+		var src: PopupMenu = main_menu.get_popup()
+		var dst: PopupMenu = copy_menu.get_popup()
+		if dst.item_count == 0:
+			for i in range(src.item_count):
+				if src.is_item_separator(i):
+					dst.add_separator(src.get_item_text(i))
+					continue
+				dst.add_item(src.get_item_text(i), src.get_item_id(i))
+				var j: int = dst.item_count - 1
+				dst.set_item_icon(j, src.get_item_icon(i))
+				dst.set_item_as_checkable(j, src.is_item_checkable(i))
+				dst.set_item_as_radio_checkable(j, src.is_item_radio_checkable(i))
+				dst.set_item_tooltip(j, src.get_item_tooltip(i))
+		dst.id_pressed.connect(func(id: int): src.id_pressed.emit(id))
+		dst.index_pressed.connect(func(idx: int): src.index_pressed.emit(idx))
+		copy_menu.about_to_popup.connect(func():
+			main_menu.about_to_popup.emit()  # lets the script update ticks first
+			for i in range(mini(src.item_count, dst.item_count)):
+				dst.set_item_checked(i, src.is_item_checked(i))
+			if main_btn == drag_button:
+				# The Drag menu opens to the side; do the same for its copy.
+				var sp: Vector2 = copy_menu.get_screen_position()
+				var w: float = copy_menu.size.x * copy_menu.get_global_transform_with_canvas().get_scale().x
+				dst.position = Vector2i(int(sp.x + w), int(sp.y))
+		)
+	else:
+		copy.pressed.connect(_on_button_copy_pressed.bind(copy, main_btn))
+	button_copies.append({"copy": copy, "main": main_btn, "icon": main_btn.get("icon")})
+
+func _on_button_copy_pressed(copy: BaseButton, main_btn: BaseButton) -> void:
+	if not is_instance_valid(main_btn) or main_btn.disabled:
+		return
+	if main_btn.toggle_mode:
+		var want: bool = copy.button_pressed if copy.toggle_mode else not main_btn.button_pressed
+		var had_pressed_hook: bool = false
+		for conn in main_btn.get_signal_connection_list("pressed"):
+			if (conn["callable"] as Callable).get_object() == self:
+				had_pressed_hook = true
+		if main_btn.button_pressed != want:
+			main_btn.button_pressed = want  # fires "toggled" like a real click
+		if had_pressed_hook:
+			main_btn.pressed.emit()
+	else:
+		main_btn.pressed.emit()
+	_sync_button_copies()
+
+# Every frame: copies show what the main button shows.
+func _sync_button_copies() -> void:
+	for link in button_copies:
+		var copy := link["copy"] as BaseButton
+		var main_btn := link["main"] as BaseButton
+		if not is_instance_valid(copy) or not is_instance_valid(main_btn):
+			continue
+		if main_btn.toggle_mode and copy.button_pressed != main_btn.button_pressed:
+			copy.set_pressed_no_signal(main_btn.button_pressed)
+		if copy.disabled != main_btn.disabled:
+			copy.disabled = main_btn.disabled
+		var main_icon = main_btn.get("icon")
+		if main_icon != link["icon"]:
+			link["icon"] = main_icon
+			if copy is Button:
+				(copy as Button).icon = main_icon
+			copy.tooltip_text = main_btn.tooltip_text
